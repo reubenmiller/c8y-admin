@@ -1,4 +1,4 @@
-// c8y-admin is a trial of a full-screen list for user administration, as an extension for
+// c8y-admin is a trial of a full-screen user and tenant administration, as an extension for
 // go-c8y-cli:
 //
 //	go build -o bin/c8y-admin .
@@ -49,11 +49,9 @@ func run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	// Leave the commands in the terminal if the user wanted to see them
-	if m, ok := final.(*model); ok && m.showCommands && len(m.history) > 0 {
-		fmt.Fprintln(cmd.ErrOrStderr(), "Commands which were run:")
-		for _, line := range m.history {
-			fmt.Fprintln(cmd.ErrOrStderr(), "  "+line)
+	if m, ok := final.(*model); ok {
+		for _, line := range m.exitReport() {
+			fmt.Fprintln(cmd.ErrOrStderr(), line)
 		}
 	}
 	return nil

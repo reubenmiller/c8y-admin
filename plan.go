@@ -116,23 +116,21 @@ func (c Command) Sentence() string {
 	}
 }
 
-// Describe says what the command does with one row, e.g. "add to readers"
-func (c Command) Describe() string {
-	switch c.Kind {
-	case enableUser:
-		return "enable"
-	case disableUser:
-		return "disable"
-	case addToGroup:
-		return "add to " + c.Group.Label()
-	case subscribeApp:
-		return "subscribe " + c.Group.Label()
-	case unsubscribeApp:
-		return "unsubscribe " + c.Group.Label()
-	default:
-		return "remove from " + c.Group.Label()
-	}
+// Done says what the command did, e.g. "Added 2 users to readers"
+func (c Command) Done() string {
+	verb, rest, _ := strings.Cut(c.Sentence(), " ")
+	past := map[string]string{"Enable": "Enabled", "Disable": "Disabled", "Add": "Added", "Remove": "Removed",
+		"Subscribe": "Subscribed", "Unsubscribe": "Unsubscribed"}
+	return past[verb] + " " + rest
 }
+
+func (k changeKind) opposite() changeKind {
+	return map[changeKind]changeKind{enableUser: disableUser, disableUser: enableUser, addToGroup: removeFromGroup,
+		removeFromGroup: addToGroup, subscribeApp: unsubscribeApp, unsubscribeApp: subscribeApp}[k]
+}
+
+// removes is true if the command takes a group or an application away
+func (c Command) removes() bool { return c.Kind == removeFromGroup || c.Kind == unsubscribeApp }
 
 // changesGroups is true if the command changes the groups of its rows, not their state
 func (c Command) changesGroups() bool { return c.Kind != enableUser && c.Kind != disableUser }
@@ -209,7 +207,7 @@ func unfinished(cmds []Command, rows []Row, member map[string][]string) []Comman
 	}
 	var open []Command
 	for _, cmd := range cmds {
-		rest := Command{Kind: cmd.Kind, Group: cmd.Group}
+		rest := Command{Kind: cmd.Kind, Group: cmd.Group, Workers: cmd.Workers}
 		for _, u := range cmd.Rows {
 			now, exists := byID[u.ID]
 			groups, known := member[u.ID]

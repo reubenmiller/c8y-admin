@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -148,17 +149,20 @@ func drain(m *model, cmd tea.Cmd) (quit bool) {
 
 func start(b *fakeBackend, mode string) *model {
 	m := newModel(b, Session{Host: "https://example.cumulocity.com", Tenant: "t1", User: "adoe", Mode: mode})
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	m.spinTime, m.noticeTime = 0, 0 // no waiting in tests
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 24})
 	drain(m, m.Init())
 	return m
 }
 
 func keyMsg(name string) tea.KeyPressMsg {
 	codes := map[string]rune{"esc": tea.KeyEscape, "enter": tea.KeyEnter, "up": tea.KeyUp, "down": tea.KeyDown,
-		"backspace": tea.KeyBackspace, "pgdown": tea.KeyPgDown, "pgup": tea.KeyPgUp, "home": tea.KeyHome, "end": tea.KeyEnd}
+		"backspace": tea.KeyBackspace, "pgdown": tea.KeyPgDown, "pgup": tea.KeyPgUp, "home": tea.KeyHome, "end": tea.KeyEnd, "tab": tea.KeyTab, "left": tea.KeyLeft, "right": tea.KeyRight}
 	switch {
 	case name == "ctrl+c":
 		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	case name == "ctrl+u":
+		return tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}
 	case name == "space":
 		return tea.KeyPressMsg{Code: ' ', Text: " "}
 	case codes[name] != 0:
@@ -195,70 +199,98 @@ func wantRan(t *testing.T, b *fakeBackend, want ...string) {
 }
 
 func TestKeyNames(t *testing.T) {
-	for _, name := range []string{"esc", "enter", "up", "down", "backspace", "pgdown", "pgup", "home", "end", "ctrl+c", "space", "g"} {
+	for _, name := range []string{"esc", "enter", "up", "down", "backspace", "pgdown", "pgup", "home", "end", "tab", "left", "right", "ctrl+c", "space", "g"} {
 		if got := keyMsg(name).String(); got != name {
 			t.Errorf("bubbletea calls the key %q, not %q", got, name)
 		}
 	}
 }
 
+func mark(m *model, id string) bool { return m.page().marked[id] }
+
 func TestListShowsUsersWithGroupsAndState(t *testing.T) {
 	m := start(newFake(), "dev")
-	wantText(t, m, "t1  example.cumulocity.com", "mode: dev", "Users  3 of 3", "adoe", "Casey Lee", "disabled", "operators, readers")
+	wantText(t, m, "example.cumulocity.com  t1  adoe", "DEV", "Users 3", "● adoe", "○ clee", "Casey Lee", " operators   readers ")
 	if strings.Contains(screenText(m), "device_1") {
 		t.Error("device users must not be in the list of users")
 	}
 	press(m, "2")
-	wantText(t, m, "Device users  1 of 1", "device_1")
+	wantText(t, m, "Devices 1", "device_1")
 }
 
-func TestFilterAndMarks(t *testing.T) {
+func TestPanelFollowsTheCursor(t *testing.T) {
+	m := start(newFake(), "dev")
+	wantText(t, m, "╭─ adoe ", "adoe@example.com", "● enabled", "✓ readers", "· admins")
+	press(m, "down down")
+	wantText(t, m, "╭─ clee ", "○ disabled", "✓ operators")
+	press(m, "a")
+	wantText(t, m, "╭─ 3 users ", "adoe, bkim, clee", "● 2 enabled ○ 1 disabled", "◐ readers", "2 of 3")
+}
+
+func TestSearchAndSelection(t *testing.T) {
 	m := start(newFake(), "dev")
 	press(m, "/ e x a m p l e enter")
-	wantText(t, m, "3 of 3", "filter: example")
+	wantText(t, m, "/ example", "Users 3")
 	press(m, "esc / k i m")
 	wantText(t, m, "1 of 3")
-	// letters are text while the filter is typed, also the ones of actions
+	// letters are text while the search is typed, also the ones of actions
 	press(m, "backspace backspace backspace d i s a b l e d enter")
-	if len(m.shown) != 1 || m.shown[0].ID != "clee" || m.screen != listScreen {
-		t.Fatalf("shown %v", m.shown)
+	if p := m.page(); len(p.shown) != 1 || p.shown[0].ID != "clee" || m.popup != noPopup {
+		t.Fatalf("shown %v", p.shown)
 	}
 	press(m, "space esc")
-	wantText(t, m, "1 marked", "[x] clee")
+	wantText(t, m, "1 selected", "✓ ○ clee")
 	press(m, "/ a d o e enter")
-	wantText(t, m, "1 marked (1 hidden by the filter)")
+	wantText(t, m, "1 selected, 1 not shown")
 	press(m, "a")
-	if got := m.selection(); len(got) != 2 {
-		t.Errorf("hidden marks count: %v", got)
+	if got := m.page().selection(); len(got) != 2 {
+		t.Errorf("hidden rows count: %v", got)
 	}
 	press(m, "a esc esc")
-	if len(m.marked) != 0 {
-		t.Errorf("marks left: %v", m.marked)
+	if len(m.page().marked) != 0 {
+		t.Errorf("still selected: %v", m.page().marked)
 	}
+}
+
+func TestEachListKeepsItsState(t *testing.T) {
+	m := start(newFake(), "dev")
+	press(m, "/ k i m enter space 3")
+	wantText(t, m, "Tenants 3", "t100")
+	press(m, "1")
+	wantText(t, m, "/ kim", "1 of 3", "1 selected")
 }
 
 func TestDisableAsksFirstAndOnlySendsNeededUsers(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
 	press(m, "a d")
-	wantText(t, m, "Make this change?", "Disable 2 users", "adoe, bkim", "Careful: adoe is the user of this session")
+	wantText(t, m, "Disable 2 users?", "adoe, bkim", "! adoe is the user of this session")
 	if strings.Contains(screenText(m), "c8y users") {
 		t.Error("the commands are shown without asking")
 	}
 	press(m, "c")
 	wantText(t, m, "c8y users update --id adoe,bkim --enabled=false --force")
 	press(m, "c")
+	press(m, "space enter") // enter is Cancel at first
+	if m.popup != noPopup {
+		t.Error("the dialog is still open")
+	}
 	wantRan(t, b)
-	press(m, "enter space")
-	wantRan(t, b)
-	press(m, "y")
+	press(m, "d y")
 	wantRan(t, b, "users update --id adoe,bkim --enabled=false --force")
-	wantText(t, m, "done: disable (2 users)", "Users  3 of 3")
-	if len(m.marked) != 0 {
-		t.Error("the marks stay after success")
+	wantText(t, m, "✓ Disabled 2 users", "u to undo", "Users 3")
+	if len(m.page().marked) != 0 {
+		t.Error("the selection stays after the change")
 	}
 	press(m, "a d")
 	wantText(t, m, "3 users already disabled")
+}
+
+func TestButtonsWithTheKeyboard(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	press(m, "d tab enter")
+	wantRan(t, b, "users update --id adoe --enabled=false --force")
 }
 
 func TestWorkersAreOnlyUsedForSeveralUsers(t *testing.T) {
@@ -270,36 +302,29 @@ func TestWorkersAreOnlyUsedForSeveralUsers(t *testing.T) {
 		"users update --id adoe,clee --enabled=true --workers 5 --force")
 }
 
-func TestWithoutMarkTheUserAtTheCursorIsUsed(t *testing.T) {
-	b := newFake()
-	m := start(b, "dev")
-	press(m, "down down e y")
-	wantRan(t, b, "users update --id clee --enabled=true --force")
-}
-
 func TestGroups(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
 	press(m, "a g")
-	wantText(t, m, "Groups for adoe, bkim, clee", "[ ] admins", "[-] operators  1 of 3", "[-] readers    2 of 3")
-	press(m, "down space")
-	wantText(t, m, "[x] operators  add 2")
+	wantText(t, m, "· admins", "◐ operators", "1 of 3", "◐ readers", "2 of 3", "type to filter")
+	press(m, "space") // operators is first, as somebody is in it
+	wantText(t, m, "+ operators", "add 2", "Review 1 change")
 	press(m, "down space space")
-	wantText(t, m, "[ ] readers    remove 2")
+	wantText(t, m, "− readers", "remove 2")
 	press(m, "enter")
-	wantText(t, m, "Make these 2 changes?", "Add 2 users to operators", "Remove 2 users from readers")
+	wantText(t, m, "Make these 2 changes?", "+ Add 2 users to operators", "− Remove 2 users from readers", "adoe, bkim", "adoe, clee")
 	press(m, "y")
 	wantRan(t, b,
 		"userreferences addUserToGroup --group operators --user adoe,bkim --force",
 		"userreferences deleteUserFromGroup --group readers --user adoe,clee --force")
-	wantText(t, m, "done: add to operators (2 users), remove from readers (2 users)")
+	wantText(t, m, "✓ Added 2 users to operators, Removed 2 users from readers")
 	for _, id := range []string{"adoe", "bkim", "clee"} {
 		groups := b.member[id]
 		if !slices.Equal(groups, []string{"2"}) {
 			t.Errorf("groups of %s: %v", id, groups)
 		}
-		if !slices.Equal(m.member[id], groups) {
-			t.Errorf("the screen shows old groups of %s: %v", id, m.member[id])
+		if !slices.Equal(m.page().member[id], groups) {
+			t.Errorf("the screen shows old groups of %s: %v", id, m.page().member[id])
 		}
 	}
 }
@@ -317,16 +342,50 @@ func TestToggleGroupReturnsToUnchanged(t *testing.T) {
 		}
 	}
 	press(m, "enter")
-	wantText(t, m, "nothing to change")
-	// typing filters the groups
+	wantText(t, m, "Nothing to change")
 	press(m, "o p e r")
-	if g := m.shownGroups(); len(g) != 1 || g[0].Name != "operators" {
+	if g := m.panelGroups(); len(g) != 1 || g[0].Name != "operators" {
 		t.Errorf("groups %v", g)
 	}
 }
 
+func TestChosenGroupsAreNotLostByAccident(t *testing.T) {
+	m := start(newFake(), "dev")
+	press(m, "g space o p tab")
+	wantText(t, m, "First apply the changes")
+	m.show(tenantsList)
+	if m.list != usersList || len(m.want) != 1 {
+		t.Error("the list was changed")
+	}
+	press(m, "esc")
+	if m.groups.filter != "" || len(m.want) != 1 {
+		t.Error("the first escape only clears the filter")
+	}
+	press(m, "esc")
+	if len(m.want) != 0 || m.focus != onPanel {
+		t.Error("the second escape discards the changes")
+	}
+	press(m, "esc")
+	if m.focus != onList {
+		t.Error("the third escape goes back to the list")
+	}
+}
+
+// The rows of the panel must stay the same, also if the list is loaded again meanwhile
+func TestPanelKeepsItsRowsDuringAReload(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	press(m, "down g down space") // bkim
+	b.users = b.users[:1]
+	drain(m, m.page().load())
+	press(m, "enter")
+	if rows := m.proposed.commands[0].Rows; len(rows) != 1 || rows[0].ID != "bkim" {
+		t.Errorf("rows %v", rows)
+	}
+}
+
 func TestEscapeAndCtrlCNeverChange(t *testing.T) {
-	for _, keys := range []string{"d esc", "d n", "a g space esc", "a g space enter esc esc", "a d ctrl+c", "a g space ctrl+c", "ctrl+c", "q"} {
+	for _, keys := range []string{"d esc", "d n", "d enter", "a g space esc esc", "a g space enter esc esc esc", "a d ctrl+c", "a g space ctrl+c", "ctrl+c", "q"} {
 		b := newFake()
 		m := start(b, "dev")
 		quit := press(m, keys)
@@ -341,13 +400,13 @@ func TestPasteIsNotReadAsKeys(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
 	m.Update(tea.PasteMsg{Content: "ady"})
-	if m.screen != listScreen || len(m.marked) != 0 {
+	if m.popup != noPopup || len(m.page().marked) != 0 {
 		t.Error("the paste was read as keys")
 	}
 	press(m, "/")
 	m.Update(tea.PasteMsg{Content: "bk\nim"})
-	if len(m.shown) != 1 {
-		t.Errorf("filter %q", m.filter)
+	if len(m.page().shown) != 1 {
+		t.Errorf("search %q", m.page().search)
 	}
 }
 
@@ -355,12 +414,12 @@ func TestReadOnlySession(t *testing.T) {
 	for _, mode := range []string{"prod", "", "other"} {
 		b := newFake()
 		m := start(b, mode)
-		wantText(t, m, "(read-only)")
+		wantText(t, m, "read-only")
 		press(m, "a d")
-		wantText(t, m, "read-only session")
-		press(m, "e y enter")
+		wantText(t, m, "Read-only session")
+		press(m, "e y enter esc")
 		press(m, "g space")
-		wantText(t, m, "read-only session", "[ ] admins")
+		wantText(t, m, "Read-only session", "· admins")
 		press(m, "enter y")
 		wantRan(t, b)
 	}
@@ -369,23 +428,33 @@ func TestReadOnlySession(t *testing.T) {
 func TestQualCanNotRemove(t *testing.T) {
 	b := newFake()
 	m := start(b, "qual")
-	press(m, "g down down space")
-	wantText(t, m, "mode qual does not allow removing", "[x] readers")
-	press(m, "up space enter y")
+	press(m, "g space")
+	wantText(t, m, "Mode qual does not allow removing groups", "✓ readers")
+	press(m, "o p e r space enter y")
 	wantRan(t, b, "userreferences addUserToGroup --group operators --user adoe --force")
+	press(m, "u")
+	wantText(t, m, "Mode qual does not allow removing groups")
 }
 
-func TestFailuresAreShownAndStayMarked(t *testing.T) {
+func TestFailuresAreShownAndCanBeRepeated(t *testing.T) {
 	b := newFake()
 	b.broken["bkim"] = true
 	m := start(b, "dev")
 	press(m, "a d y")
-	wantText(t, m, "Not everything was changed", "not done: disable for 1 user", "bkim is broken")
-	press(m, "esc")
-	wantText(t, m, "1 marked", "[x] bkim")
+	wantText(t, m, "✕ Not everything was changed: Disable 2 users", "c for details")
+	press(m, "c")
+	wantText(t, m, "✕ Disable 2 users", "Not changed: bkim", "bkim is broken", "r try again")
 	b.broken = nil
-	press(m, "d y")
-	wantText(t, m, "done: disable (1 user)")
+	press(m, "r")
+	wantText(t, m, "Disable 1 user?")
+	press(m, "esc")
+	if m.popup != changesPopup {
+		t.Error("escape goes back to the changes")
+	}
+	press(m, "r y")
+	wantText(t, m, "✓ Disabled 1 user")
+	press(m, "c r")
+	wantText(t, m, "Nothing to try again")
 }
 
 func TestFailedReloadIsNotReportedAsDone(t *testing.T) {
@@ -394,7 +463,9 @@ func TestFailedReloadIsNotReportedAsDone(t *testing.T) {
 	press(m, "d")
 	b.readErr = errors.New("no network")
 	press(m, "y")
-	wantText(t, m, "the result was not checked", "no network")
+	wantText(t, m, "Not everything was changed")
+	press(m, "c")
+	wantText(t, m, "The result was not checked: no network")
 }
 
 func TestDryRun(t *testing.T) {
@@ -402,29 +473,123 @@ func TestDryRun(t *testing.T) {
 	m := start(b, "dev")
 	m.session.Dry = true
 	wantText(t, m, "DRY RUN")
-	press(m, "d y")
-	wantText(t, m, "dry run, nothing was changed")
+	press(m, "d")
+	wantText(t, m, "(dry run)")
+	press(m, "y")
+	wantText(t, m, "Dry run, nothing was changed")
+	press(m, "u")
+	wantText(t, m, "Nothing to undo")
+}
+
+func TestUndo(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	before := fmt.Sprint(b.users, b.member)
+	press(m, "u")
+	wantText(t, m, "Nothing to undo")
+	// two changes, taken back one after the other
+	press(m, "a g space down space space enter y")
+	press(m, "a d y")
+	b.ran = nil
+	press(m, "u")
+	wantText(t, m, "Undo: enable 2 users?", "adoe, bkim")
+	wantRan(t, b)
+	press(m, "y u")
+	wantText(t, m, "Undo: make these 2 changes?", "+ Add 2 users to readers", "− Remove 2 users from operators")
+	press(m, "y u")
+	wantText(t, m, "Nothing to undo")
+	for id := range b.member {
+		slices.Sort(b.member[id])
+	}
+	if after := fmt.Sprint(b.users, b.member); after != before {
+		t.Errorf("after undo:\n%s\nbefore:\n%s", after, before)
+	}
+}
+
+// Only what was really changed is taken back
+func TestUndoAfterAFailure(t *testing.T) {
+	b := newFake()
+	b.broken["bkim"] = true
+	m := start(b, "dev")
+	press(m, "a d y")
+	b.ran, b.broken = nil, nil
+	press(m, "u y")
+	wantRan(t, b, "users update --id adoe --enabled=true --force")
 }
 
 func TestCommandsWhichWereRun(t *testing.T) {
 	m := start(newFake(), "dev")
 	press(m, "c")
-	wantText(t, m, "no command was run yet")
-	press(m, "d y c")
-	wantText(t, m, "Commands which were run", "c8y users update --id adoe --enabled=false --force")
-	press(m, "esc")
-	wantText(t, m, "Users  3 of 3")
+	wantText(t, m, "Nothing was changed yet")
+	press(m, "esc d y c")
+	if strings.Contains(screenText(m), "c8y users") || len(m.exitReport()) != 0 {
+		t.Error("the commands are shown without asking")
+	}
+	press(m, "c")
+	wantText(t, m, "✓ Disable 1 user", "c8y users update --id adoe --enabled=false --force")
+	if got := strings.Join(m.exitReport(), "\n"); !strings.Contains(got, "c8y users update --id adoe") {
+		t.Errorf("after the screen: %q", got)
+	}
+}
+
+// send presses a key without running its commands
+func send(m *model, name string) tea.Cmd { _, cmd := m.Update(keyMsg(name)); return cmd }
+
+func TestTheListCanBeUsedWhileAChangeRuns(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	press(m, "d")
+	first := send(m, "y")
+	wantText(t, m, "Disable 1 user", "⠋ adoe")
+	press(m, "d")
+	wantText(t, m, "still being changed")
+	press(m, "g space")
+	wantText(t, m, "still being changed")
+	press(m, "esc down d y") // another user: waits for the first
+	wantRan(t, b)
+	wantText(t, m, "1 more waiting", "⠋ bkim")
+	drain(m, first)
+	wantRan(t, b, "users update --id adoe --enabled=false --force", "users update --id bkim --enabled=false --force")
+	wantText(t, m, "✓ Disabled 1 user", "○ adoe", "○ bkim")
 }
 
 func TestStopRunsNoFurtherCommand(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
-	press(m, "g space down space enter")
-	_, cmd := m.Update(keyMsg("y"))
-	m.Update(keyMsg("esc")) // while the first command runs
+	press(m, "g down space down space enter")
+	cmd := send(m, "y")
+	press(m, "c x esc") // while the first command runs
 	drain(m, cmd)
 	wantRan(t, b, "userreferences addUserToGroup --group admins --user adoe --force")
-	wantText(t, m, "stopped: 1 change not started", "not done: add to operators")
+	wantText(t, m, "Stopped")
+	press(m, "c")
+	wantText(t, m, "✓ Add 1 user to admins", "✕ Add 1 user to operators  not started")
+}
+
+func TestQuitWaitsForTheCommandWhichRuns(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	press(m, "g down space down space enter")
+	cmd := send(m, "y")
+	if press(m, "q") {
+		t.Fatal("left while a command runs")
+	}
+	wantText(t, m, "Finishing the current change")
+	press(m, "d y")
+	if !drain(m, cmd) {
+		t.Fatal("did not leave after the command")
+	}
+	wantRan(t, b, "userreferences addUserToGroup --group admins --user adoe --force")
+	if got, want := m.exitReport(), []string{"Not checked: Add 1 user to admins", "Not started: Add 1 user to operators"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	m = start(newFake(), "dev")
+	press(m, "d")
+	send(m, "y")
+	send(m, "ctrl+c")
+	if !press(m, "ctrl+c") {
+		t.Error("the second ctrl+c does not leave")
+	}
 }
 
 func TestOnlyVisibleRowsAreRead(t *testing.T) {
@@ -435,13 +600,71 @@ func TestOnlyVisibleRowsAreRead(t *testing.T) {
 		b.users = append(b.users, Row{ID: name, Title: name, On: true})
 	}
 	m := start(b, "dev")
-	if limit := 2 * m.pageRows(); b.reads != limit {
+	if limit := 2 * m.listRows(); b.reads != limit {
 		t.Errorf("%d reads, want %d", b.reads, limit)
 	}
 	press(m, "end")
-	wantText(t, m, ">[ ] user0999")
+	wantText(t, m, "● user0999")
 	press(m, "home")
-	wantText(t, m, ">[ ] user0000")
+	wantText(t, m, "● user0000")
+	press(m, "a")
+	if b.reads > 5*m.listRows() {
+		t.Errorf("%d reads for a selection", b.reads)
+	}
+	wantText(t, m, "Press g to load them for 1000 users")
+	press(m, "g space")
+	if m.want["1"] != true || b.reads != 1000 {
+		t.Errorf("want %v after %d reads", m.want, b.reads)
+	}
+}
+
+// clickOn clicks on the first place with this text, dx cells to the right
+func clickOn(t *testing.T, m *model, text string, dx int) {
+	t.Helper()
+	for y, line := range strings.Split(screenText(m), "\n") {
+		if before, _, ok := strings.Cut(line, text); ok {
+			_, cmd := m.Update(tea.MouseClickMsg{X: ansi.StringWidth(before) + dx, Y: y, Button: tea.MouseLeft})
+			drain(m, cmd)
+			return
+		}
+	}
+	t.Errorf("no %q on the screen:\n%s", text, screenText(m))
+}
+
+func TestMouse(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	clickOn(t, m, "● bkim", 3)
+	wantText(t, m, "╭─ bkim ")
+	clickOn(t, m, "○ clee", -2) // the column of the selection
+	if !mark(m, "clee") {
+		t.Error("clee is not selected")
+	}
+	clickOn(t, m, "· admins", 0)
+	wantText(t, m, "+ admins")
+	clickOn(t, m, "● adoe", 0)
+	wantText(t, m, "First apply the changes", "+ admins")
+	clickOn(t, m, "Review 1 change", 0)
+	clickOn(t, m, "Cancel esc", 0)
+	wantRan(t, b)
+	clickOn(t, m, "Review 1 change", 0)
+	clickOn(t, m, "○ clee", 0) // behind the dialog
+	clickOn(t, m, "Apply y", 0)
+	wantRan(t, b, "userreferences addUserToGroup --group admins --user clee --force")
+	clickOn(t, m, "u undo", 0)
+	wantText(t, m, "Undo: remove 1 user from admins?")
+	press(m, "esc")
+	clickOn(t, m, "Tenants", 0)
+	wantText(t, m, "t100")
+	clickOn(t, m, "f by application", 0)
+	clickOn(t, m, "▌ cockpit", 4)
+	wantText(t, m, "application cockpit ✕", "2 of 3")
+	clickOn(t, m, "cockpit ✕", 8)
+	wantText(t, m, "Tenants 3")
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if m.page().cursor != 2 {
+		t.Errorf("cursor %d after the wheel", m.page().cursor)
+	}
 }
 
 func TestEveryScreenFitsTheTerminal(t *testing.T) {
@@ -451,13 +674,13 @@ func TestEveryScreenFitsTheTerminal(t *testing.T) {
 		b.users = append(b.users, Row{ID: name, Title: name, Name: "Ünï 漢字 Name", On: true})
 		b.groups = append(b.groups, Group{ID: fmt.Sprint(100 + i), Name: fmt.Sprintf("group %d", i)})
 	}
-	for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 5}, {200, 50}} {
+	for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 5}, {5, 2}, {96, 20}, {200, 50}} {
 		m := start(b, "dev")
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, keys := range []string{"f", "esc", "a", "end", "g", "up space down down", "enter", "down down down", "c", "y", "esc", "a", "d", "c", "esc", "c"} {
+		for _, keys := range []string{"?", "down", "esc", "f", "esc", "a", "/ g r o", "esc", "a", "end", "g", "down down space down space", "enter", "down down down", "c", "y", "c", "c", "esc", "a", "d", "c", "esc", "u", "esc", "3"} {
 			press(m, keys)
 			lines := strings.Split(screenText(m), "\n")
-			if len(lines) > max(size[1], frameLines+1) {
+			if len(lines) > size[1] {
 				t.Errorf("%v %q: %d lines", size, keys, len(lines))
 			}
 			for _, line := range lines {
@@ -473,58 +696,124 @@ func TestOnlyOneGroup(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
 	press(m, "f")
-	wantText(t, m, "Show only the users in one group", "operators")
+	wantText(t, m, "Show users in one group", "operators")
 	press(m, "r e a d enter")
-	wantText(t, m, "Users  2 of 3", "in: readers", "adoe", "clee")
+	wantText(t, m, "2 of 3", "group readers ✕", "adoe", "clee")
 	press(m, "/ c l e e enter")
 	wantText(t, m, "1 of 3")
 	press(m, "esc") // the text first, then the group
-	wantText(t, m, "2 of 3", "in: readers")
+	wantText(t, m, "2 of 3", "group readers ✕")
 	// a user who leaves the group is not shown any more
 	press(m, "home g r e a d space enter y")
 	wantRan(t, b, "userreferences deleteUserFromGroup --group readers --user adoe --force")
-	wantText(t, m, "Users  1 of 3", "done:")
+	wantText(t, m, "1 of 3", "Removed 1 user from readers")
 	press(m, "esc")
-	wantText(t, m, "Users  3 of 3")
-	if strings.Contains(screenText(m), "in: readers") {
-		t.Error("the group filter is still shown")
+	wantText(t, m, "Users 3")
+	if strings.Contains(screenText(m), "group readers") {
+		t.Error("the group is still shown")
 	}
 	b.onlyErr = errors.New("no access")
 	press(m, "f enter")
-	wantText(t, m, "could not load the users of admins: no access", "3 of 3")
+	wantText(t, m, "Could not load the users of admins: no access", "Users 3")
 }
 
 func TestTenants(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
 	m.session.Tenant = "t100"
-	m.Update(tea.WindowSizeMsg{Width: 150, Height: 24})
-	press(m, "space 3")
-	wantText(t, m, "Tenants  3 of 3", "TENANT", "APPLICATIONS", "Beta Works", "inactive", "cockpit, +1 other")
-	if len(m.marked) != 0 {
-		t.Error("the marks of the users are kept")
-	}
+	m.Update(tea.WindowSizeMsg{Width: 170, Height: 24})
+	press(m, "3")
+	wantText(t, m, "Tenants 3", "Company", "Applications", "Beta Works", "○ t200", " cockpit  +1")
 	press(m, "d")
-	wantText(t, m, "only users can be")
+	wantText(t, m, "Only users can be")
 	press(m, "a g")
-	wantText(t, m, "Applications for t100, t200, t300", "[-] cockpit   2 of 3")
+	wantText(t, m, "╭─ 3 tenants", "◐ cockpit", "2 of 3")
 	press(m, "space down space enter") // the first of two applications with the same name
-	wantText(t, m, "Subscribe 1 tenant to cockpit", "Subscribe 3 tenants to oee (11)")
+	wantText(t, m, "+ Subscribe 1 tenant to cockpit", "+ Subscribe 3 tenants to oee (11)")
 	press(m, "c")
-	wantText(t, m, "--tenant t200 --application cockpit", `printf '%s\n' t100 t200 t300 | c8y tenants applications enable --tenant - --application 11 --force`)
+	wantText(t, m, "--tenant t200 --application cockpit", `printf '%s\n' t100 t200 t300 | c8y tenants applications enable --tenant - --application 11`)
 	press(m, "y")
 	wantRan(t, b, "tenants applications enable --tenant t200 --application cockpit --force",
 		"tenants applications enable --tenant - --application 11 --force < t100 t200 t300")
-	wantText(t, m, "done: subscribe cockpit (1 tenant), subscribe oee (11) (3 tenants)")
+	wantText(t, m, "✓ Subscribed 1 tenant to cockpit, Subscribed 3 tenants to oee (11)")
 	b.ran = nil
 	press(m, "g space enter")
-	wantText(t, m, "Careful: t100 is the tenant of this session")
+	wantText(t, m, "! t100 is the tenant of this session")
 	press(m, "y")
 	wantRan(t, b, "tenants applications disable --tenant t100 --application cockpit --force")
 	press(m, "f enter")
-	wantText(t, m, "Tenants  2 of 3", "in: cockpit")
-	press(m, "1")
-	wantText(t, m, "Users  3 of 3", "readers")
+	wantText(t, m, "2 of 3", "application cockpit ✕")
+}
+
+// With SNAPSHOTS=<folder> the screens are written as files with colors
+func TestSnapshots(t *testing.T) {
+	folder := os.Getenv("SNAPSHOTS")
+	if folder == "" {
+		t.Skip("SNAPSHOTS is not set")
+	}
+	b := newFake()
+	b.groups = nil
+	for i, name := range []string{"admins", "business", "devices", "maintenance", "operators", "readers", "Shift leads"} {
+		b.groups = append(b.groups, Group{ID: fmt.Sprint(i + 1), Name: name})
+	}
+	first := strings.Fields("Alex Bo Casey Dana Eli Finn Gray Harper Indy Jules Kai Lee Max Noa Ona Pat Quinn Robin Sam Toni")
+	last := strings.Fields("Archer Baker Carter Dyer Ellis Fisher Gardner Hunter Ives Jensen Kim Lopez Mason")
+	b.users = nil
+	for i := range 203 {
+		f, l := first[i%20], last[(i*7+i/20)%13]
+		id := strings.ToLower(f + "." + l)
+		if i >= 100 {
+			id += fmt.Sprint(i)
+		}
+		b.users = append(b.users, Row{ID: id, Title: id, Name: f + " " + l, Extra: id + "@example.com", On: i%17 != 5})
+		for g := range 7 {
+			if g != 2 && (i+g)%(g+2) == 0 {
+				b.member[id] = append(b.member[id], fmt.Sprint(g+1))
+			}
+		}
+	}
+	slices.SortFunc(b.users, func(a, b Row) int { return strings.Compare(a.ID, b.ID) })
+	m := start(b, "dev")
+	m.session.User, m.session.Tenant = "admin", "t12345"
+	resize := func(width, height int) {
+		_, cmd := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+		drain(m, cmd)
+	}
+	resize(118, 30)
+	snap := func(name string) {
+		if err := os.WriteFile(folder+"/"+name+".ansi", []byte(m.View().Content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap("1-list")
+	press(m, "/ d y e r")
+	snap("2-search")
+	press(m, "enter space space g m a i n space ctrl+u")
+	press(m, "esc down space")
+	snap("3-groups")
+	press(m, "enter")
+	snap("4-confirm")
+	press(m, "c")
+	snap("5-commands")
+	cmd := send(m, "y")
+	snap("6-running")
+	drain(m, cmd)
+	snap("7-done")
+	press(m, "esc f")
+	snap("8-pick")
+	press(m, "esc ?")
+	snap("9-help")
+	press(m, "esc")
+	b.broken["alex.ellis"] = true
+	press(m, "a d y c")
+	snap("10-failed")
+	press(m, "esc")
+	resize(80, 24)
+	snap("11-narrow")
+	resize(118, 30)
+	m.theme = newTheme(false)
+	press(m, "/ k i m enter space space g space")
+	snap("12-light")
 }
 
 func TestCommandText(t *testing.T) {

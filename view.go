@@ -10,478 +10,672 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Only the 16 colors of the terminal, so the screen follows its theme. Nothing is shown by
-// color alone
-var (
-	titleStyle    = lipgloss.NewStyle().Bold(true)
-	faintStyle    = lipgloss.NewStyle().Faint(true)
-	cursorStyle   = lipgloss.NewStyle().Reverse(true)
-	keyStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Yellow)
-	errorStyle    = lipgloss.NewStyle().Foreground(lipgloss.Red)
-	okStyle       = lipgloss.NewStyle().Foreground(lipgloss.Green)
-	warnStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Yellow)
-	disabledStyle = lipgloss.NewStyle().Foreground(lipgloss.Red)
-)
+// splitWidth is needed for the list and the panel next to each other
+const splitWidth = 96
 
-// header (2), message (1) and keys (2) are around the body
-const frameLines = 5
+func (m *model) split() bool { return m.width >= splitWidth }
 
-func (m *model) bodyHeight() int { return max(1, m.height-frameLines) }
+// headLines are the tabs, with an empty line if there is enough space
+func (m *model) headLines() int {
+	if m.height >= 20 {
+		return 2
+	}
+	return 1
+}
 
-// pageRows is the number of rows on the screen: the body without the line of column names
-func (m *model) pageRows() int { return max(1, m.bodyHeight()-1) }
+// frameHeight is the space between the tabs, and the status and key lines
+func (m *model) frameHeight() int { return max(5, m.height-m.headLines()-2) }
+
+// listRows is the number of rows in the list, without the border, the search and the column names
+func (m *model) listRows() int { return m.frameHeight() - 4 }
+
+func (m *model) panelWidth() int {
+	if !m.split() {
+		return m.width
+	}
+	return max(36, min(m.width*38/100, 56))
+}
 
 func (m *model) View() tea.View {
-	var body []string
-	switch m.screen {
-	case groupScreen:
-		body = m.groupLines()
-	case pickScreen:
-		body = m.pickLines()
-	case confirmScreen, runScreen:
-		body = m.dialogLines()
-	case resultScreen, historyScreen:
-		text := m.textLines()
-		body = text[min(m.scroll, len(text)):]
+	m.zones = nil
+	lines := []string{m.tabLine()}
+	if m.headLines() > 1 {
+		lines = append(lines, "")
+	}
+	switch {
+	case m.split():
+		listWidth := m.width - m.panelWidth()
+		list := m.listFrame(listWidth)
+		lines = append(lines, beside(list, m.panelFrame(listWidth, m.panelWidth()))...)
+	case m.focus == onPanel:
+		lines = append(lines, m.panelFrame(0, m.width)...)
 	default:
-		body = m.listLines()
+		lines = append(lines, m.listFrame(m.width)...)
 	}
-	for len(body) < m.bodyHeight() {
-		body = append(body, "")
+	lines = append(lines, m.statusLine())
+	if m.popup != noPopup {
+		m.zones = nil
+		lines = m.drawPopup(lines)
 	}
-	lines := append([]string{m.headerLine(), m.statusLine()}, body[:m.bodyHeight()]...)
-	lines = append(append(lines, m.messageLine()), m.keyLines()...)
+	lines = append(lines, m.keyLine(len(lines)))
+
+	lines = lines[:min(len(lines), max(1, m.height))]
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], m.width, "")
 	}
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "c8y admin"
 	return v
 }
 
-func (m *model) headerLine() string {
-	mode := "mode: " + m.modeName()
-	switch {
-	case !m.session.canUpdate():
-		mode = okStyle.Render(mode + " (read-only)")
-	case !m.session.canDelete():
-		mode = warnStyle.Render(mode + " (no removing)")
-	default:
-		mode = warnStyle.Render(mode)
-	}
-	if m.session.Dry {
-		mode += "  " + warnStyle.Render("DRY RUN")
-	}
-	host := strings.TrimPrefix(m.session.Host, "https://")
-	return titleStyle.Render(clean(m.session.Tenant+"  "+host)) + "  " + clean(m.session.User) + "  " + mode
+func (m *model) zone(x, y, w, h int, do func() tea.Cmd) {
+	m.zones = append(m.zones, zone{x, y, w, h, do})
 }
 
-func (m *model) statusLine() string {
-	switch m.screen {
-	case groupScreen, pickScreen:
-		line := "Groups for " + names(m.targets)
-		if m.screen == pickScreen {
-			line = fmt.Sprintf("Show only the %ss in one %s", m.rowNoun(), m.groupNoun())
-		} else if m.list == tenantsList {
-			line = "Applications for " + names(m.targets)
+// press is for zones which do the same as a key
+func (m *model) press(key string) func() tea.Cmd { return func() tea.Cmd { return m.key(key, "") } }
+
+func (m *model) spinner() string { return fg(m.theme.accent).Render(spinner[m.spin%len(spinner)]) }
+
+func (m *model) badge(text string, style lipgloss.Style) string {
+	return style.Bold(true).Render(" " + text + " ")
+}
+
+// ---- tabs ----
+
+func (m *model) tabLine() string {
+	t := m.theme
+	line := " "
+	for i, p := range m.pages {
+		label := p.title()
+		if p.loaded {
+			label += fmt.Sprintf(" %d", len(p.all))
 		}
-		if m.groupFilter != "" {
-			line += "   filter: " + m.groupFilter
+		width := ansi.StringWidth(label) + 2
+		m.zone(ansi.StringWidth(line), 0, width, 1, func() tea.Cmd { return m.show(p.list) })
+		if p.list == m.list {
+			line += m.badge(label, lipgloss.NewStyle().Background(t.accent).Foreground(t.onAccent))
+		} else {
+			line += fg(t.subtle).Render(" " + label + " ")
 		}
-		return line
-	case resultScreen:
-		return errorStyle.Render("Not everything was changed")
-	case historyScreen:
-		return "Commands which were run"
+		if i < len(m.pages)-1 {
+			line += " "
+		}
 	}
 
-	kind := map[list]string{usersList: "Users", devicesList: "Device users", tenantsList: "Tenants"}[m.list]
-	line := fmt.Sprintf("%s  %d of %d", kind, len(m.shown), len(m.all))
-	if m.loading {
-		line = kind + "  loading..."
+	mode := strings.ToUpper(m.session.modeName())
+	badge := lipgloss.NewStyle().Background(t.chip).Foreground(t.accent)
+	switch {
+	case !m.session.canUpdate():
+		mode += " read-only"
+		badge = badge.Foreground(t.good)
+	case !m.session.canDelete():
+		mode += " no removing"
 	}
-	if m.only != nil {
-		line += "   in: " + m.only.Label()
-		if m.onlyIDs == nil {
-			line += " (loading...)"
-		}
+	session := m.badge(mode, badge)
+	if m.session.Dry {
+		session = m.badge("DRY RUN", lipgloss.NewStyle().Background(t.info).Foreground(t.onAccent)) + " " + session
 	}
-	if n := len(m.marked); n > 0 {
-		hidden := n
-		for _, u := range m.shown {
-			if m.marked[u.ID] {
-				hidden--
-			}
+	// the host is long, so it is the first to go
+	host := strings.TrimPrefix(strings.TrimPrefix(m.session.Host, "https://"), "http://")
+	for _, parts := range [][]string{{host, m.session.Tenant, m.session.User}, {m.session.Tenant, m.session.User}, {m.session.Tenant}, nil} {
+		right := session + " "
+		if parts != nil {
+			right = fg(t.subtle).Render(clean(strings.Join(parts, "  "))) + "  " + right
 		}
-		line += "   " + keyStyle.Render(fmt.Sprintf("%d marked", n))
-		if hidden > 0 {
-			line += keyStyle.Render(fmt.Sprintf(" (%d hidden by the filter)", hidden))
+		if gap := m.width - ansi.StringWidth(line) - ansi.StringWidth(right); gap > 0 {
+			return line + strings.Repeat(" ", gap) + right
 		}
-	}
-	if m.typing {
-		line += "   filter: " + m.filter + cursorStyle.Render(" ")
-	} else if m.filter != "" {
-		line += "   filter: " + m.filter
 	}
 	return line
 }
 
-func (m *model) messageLine() string {
+// ---- list ----
+
+func (m *model) listFrame(width int) []string {
+	t, p := m.theme, m.page()
+	inner := width - 2
+	rows := m.listRows()
+	f := frame{color: t.border, offset: p.offset, total: 0}
+	if m.focus != onPanel && m.popup == noPopup {
+		f.color = t.accent
+	}
+	f.title = bold.Render(p.title())
+	count := fmt.Sprintf("%d of %d", len(p.shown), len(p.all))
+	if len(p.shown) == len(p.all) {
+		count = fmt.Sprint(len(p.all))
+	}
+	if n := len(p.marked); n > 0 {
+		hidden := n
+		for _, row := range p.shown {
+			if p.marked[row.ID] {
+				hidden--
+			}
+		}
+		text := fmt.Sprintf("%d selected", n)
+		if hidden > 0 {
+			text += fmt.Sprintf(", %d not shown", hidden)
+		}
+		f.title += "  " + fg(t.accent).Bold(true).Render(text)
+	}
+	f.right = fg(t.subtle).Render(count)
+	if p.loading {
+		f.right = m.spinner() + " " + f.right
+	}
+
+	top := m.headLines() + 1
+	lines := []string{m.searchLine(inner, top)}
+	c := m.columns(inner)
+	lines = append(lines, fg(t.subtle).Render(pad("     "+pad(c.names[0], c.title)+c.gap(c.name)+pad(c.names[1], c.name)+c.gap(c.groups)+pad(c.names[2], c.groups), inner)))
+
+	first := top + 2
 	switch {
-	case m.waiting:
-		return fmt.Sprintf("loading the %ss of %s... esc cancels", m.groupNoun(), plural(len(m.targets), m.rowNoun()))
-	case m.isError:
-		return errorStyle.Render(m.message)
-	}
-	return okStyle.Render(m.message)
-}
-
-func (m *model) keyLines() []string {
-	pairs := []string{"space", "mark", "a", "mark all shown", "g", "groups", "e", "enable", "d", "disable", "c", "commands"}
-	other := []string{"/", "filter", "f", "by group", "1", "users", "2", "devices", "3", "tenants", "r", "reload", "q", "quit"}
-	if m.list == tenantsList {
-		pairs = []string{"space", "mark", "a", "mark all shown", "g", "applications", "c", "commands"}
-		other[3] = "by application"
-	}
-	if m.screen != listScreen || m.typing {
-		other = nil
-	}
-	switch m.screen {
-	case pickScreen:
-		pairs = []string{"enter", "choose", "type", "filter", "esc", "back"}
-	case groupScreen:
-		pairs = []string{"space", "add or remove", "enter", "continue", "type", "filter", "esc", "back"}
-	case confirmScreen:
-		pairs = []string{"y", "yes", "esc", "no", "c", "show commands"}
-		if m.showCommands {
-			pairs[5] = "hide commands"
+	case !p.loaded && p.loadErr != nil:
+		lines = append(lines, "", "  "+fg(t.bad).Render("Could not load the list. Press r to try again."))
+	case !p.loaded || (p.only != nil && p.onlyIDs == nil):
+		lines = append(lines, "", "  "+m.spinner()+" "+fg(t.subtle).Render("Loading "+strings.ToLower(p.title())))
+	case len(p.shown) == 0:
+		text := fmt.Sprintf("No %s matches", p.rowNoun())
+		if len(p.all) == 0 {
+			text = fmt.Sprintf("There are no %ss", p.rowNoun())
 		}
-		if len(m.textLines()) > m.textHeight() {
-			pairs = append(pairs, "up/down", "scroll")
-		}
-	case runScreen:
-		pairs = []string{"esc", "stop after this change"}
-	case resultScreen, historyScreen:
-		pairs = []string{"esc", "back to the list"}
+		lines = append(lines, "", "  "+fg(t.subtle).Render(text))
 	default:
-		if m.typing {
-			pairs = []string{"type", "name, email or state", "enter", "keep filter", "esc", "clear"}
+		f.total = len(p.shown)
+		// the first two lines are not part of what is scrolled
+		f.total += 2
+		words := strings.Fields(strings.ToLower(p.search))
+		for i := p.offset; i < min(len(p.shown), p.offset+rows); i++ {
+			lines = append(lines, m.row(p, i, c, words, inner))
+			m.zone(0, first+i-p.offset, width, 1, func() tea.Cmd { return m.clickRow(i, false) })
+			m.zone(0, first+i-p.offset, 5, 1, func() tea.Cmd { return m.clickRow(i, true) })
 		}
 	}
-	return []string{keyLine(pairs), keyLine(other)}
+	return f.draw(lines, width, m.frameHeight())
 }
 
-func keyLine(pairs []string) string {
-	var line []string
-	for i := 0; i < len(pairs); i += 2 {
-		line = append(line, keyStyle.Render(pairs[i])+" "+pairs[i+1])
+func (m *model) clickRow(i int, mark bool) tea.Cmd {
+	p := m.page()
+	if !m.leavePanel() {
+		return m.notify(noticeInfo, "First apply the changes with enter, or discard them with escape")
 	}
-	return strings.Join(line, "  ")
+	if i < len(p.shown) {
+		m.focus, m.notice, p.cursor = onList, "", i
+		if mark {
+			p.toggleMark(p.shown[i].ID)
+		}
+	}
+	return nil
 }
 
-func (m *model) listLines() []string {
-	nameWidth, userWidth := 0, 0
-	for _, u := range m.all {
-		userWidth = max(userWidth, ansi.StringWidth(u.Title))
-		nameWidth = max(nameWidth, ansi.StringWidth(u.Name))
+func (m *model) searchLine(width, y int) string {
+	t, p := m.theme, m.page()
+	line := " " + fg(t.subtle).Render("/") + " "
+	hint := "name, email or state"
+	if p.list == tenantsList {
+		hint = "tenant, company, domain or state"
 	}
-	userWidth = max(8, min(userWidth, m.width/3))
-	nameWidth = max(4, min(nameWidth, m.width/4))
-	row := func(mark, user, name, state, groups string) string {
-		return mark + " " + pad(user, userWidth) + "  " + pad(name, nameWidth) + "  " + pad(state, 8) + "  " + groups
-	}
-	header := row("    ", "USERNAME", "NAME", "STATE", "GROUPS")
-	if m.list == tenantsList {
-		header = row("    ", "TENANT", "COMPANY", "STATE", "APPLICATIONS")
-	}
-	lines := []string{faintStyle.Render(header)}
-	if len(m.shown) == 0 && !m.loading && (m.only == nil || m.onlyIDs != nil) {
-		return append(lines, fmt.Sprintf("    no %ss", m.rowNoun()))
-	}
-	for i := m.offset; i < min(len(m.shown), m.offset+m.pageRows()); i++ {
-		u := m.shown[i]
-		mark := " [ ]"
-		if m.marked[u.ID] {
-			mark = " [x]"
-		}
-		if i == m.cursor {
-			mark = ">" + mark[1:]
-		}
-		line := ansi.Truncate(row(mark, u.Title, u.Name, m.stateName(u.On), m.groupNames(u.ID)), m.width, "~")
-		switch {
-		case i == m.cursor:
-			line = cursorStyle.Render(pad(line, m.width))
-		case !u.On:
-			line = disabledStyle.Render(line)
-		}
-		lines = append(lines, line)
-	}
-	return lines
-}
-
-// groupNames returns the groups of a row as text, "..." while they are loaded
-func (m *model) groupNames(user string) string {
-	ids, ok := m.member[user]
 	switch {
-	case ok:
-	case m.memberErr[user] != nil:
-		return "? (not loaded)"
+	case m.focus == onSearch && m.popup == noPopup:
+		line = " " + fg(t.accent).Bold(true).Render("/") + " " + p.search + fg(t.accent).Render("▏")
+		if p.search == "" {
+			line += fg(t.subtle).Render(hint)
+		}
+	case p.search != "":
+		line += bold.Render(p.search)
 	default:
-		return "..."
+		line += fg(t.subtle).Render("search")
 	}
-	var found []string
-	for _, g := range m.groups {
-		if slices.Contains(ids, g.ID) {
-			found = append(found, g.Label())
+	m.zone(1, y, width, 1, func() tea.Cmd {
+		if m.leavePanel() {
+			m.focus = onSearch
 		}
+		return nil
+	})
+	if p.only != nil {
+		chip := lipgloss.NewStyle().Background(t.chip)
+		right := chip.Foreground(t.subtle).Render(" "+p.groupNoun()+" ") + chip.Foreground(t.accent).Bold(true).Render(p.only.Label()) +
+			chip.Foreground(t.subtle).Render(" "+symNo+" ")
+		x := max(4, width-ansi.StringWidth(right)-1)
+		line = pad(line, x) + right
+		m.zone(x+1, y, ansi.StringWidth(right), 1, func() tea.Cmd { return p.showOnly(nil) })
 	}
-	// e.g. an application of another tenant, which is not in the own list
-	if n := len(ids) - len(found); n > 0 && len(m.groups) > 0 {
-		found = append(found, fmt.Sprintf("+%d other", n))
-	}
-	return strings.Join(found, ", ")
+	return line
 }
 
-func (m *model) groupLines() []string {
-	groups := m.shownGroups()
-	if len(groups) == 0 {
-		return []string{fmt.Sprintf("    no %s matches", m.groupNoun())}
-	}
-	width := 0
-	for _, g := range groups {
-		width = max(width, ansi.StringWidth(g.Label()))
-	}
-	var lines []string
-	for i, g := range groups {
-		in := m.membersIn(g.ID)
-		mark, note := "[ ]", ""
-		switch {
-		case in == len(m.targets):
-			mark = "[x]"
-		case in > 0:
-			mark = "[-]"
-		}
-		if in > 0 && len(m.targets) > 1 {
-			note = fmt.Sprintf("%d of %d", in, len(m.targets))
-		}
-		if want, changed := m.want[g.ID]; changed && want {
-			mark, note = "[x]", fmt.Sprintf("add %d", len(m.targets)-in)
-		} else if changed {
-			mark, note = "[ ]", fmt.Sprintf("remove %d", in)
-		}
-		_, changed := m.want[g.ID]
-		pointer := " "
-		if i == m.groupCursor {
-			pointer = ">"
-		}
-		line := fmt.Sprintf("%s%s %s  %s", pointer, mark, pad(g.Label(), min(width, m.width/2)), note)
-		switch {
-		case i == m.groupCursor:
-			line = cursorStyle.Render(pad(line, m.width))
-		case changed:
-			line = warnStyle.Render(line)
-		}
-		lines = append(lines, line)
-	}
-	return m.aroundGroupCursor(lines)
+type columns struct {
+	names               [3]string
+	title, name, groups int
 }
 
-func (m *model) pickLines() []string {
-	var lines []string
-	for i, g := range m.shownGroups() {
-		if i == m.groupCursor {
-			lines = append(lines, cursorStyle.Render(pad("> "+g.Label(), m.width)))
-		} else {
-			lines = append(lines, "  "+g.Label())
-		}
-	}
-	if len(lines) == 0 {
-		return []string{fmt.Sprintf("    no %s matches", m.groupNoun())}
-	}
-	return m.aroundGroupCursor(lines)
-}
-
-func (m *model) aroundGroupCursor(lines []string) []string {
-	return lines[max(0, min(m.groupCursor-m.bodyHeight()+1, len(lines)-1)):]
-}
-
-// dialogLines draws the confirm and run dialog over the list
-func (m *model) dialogLines() []string {
-	title := "Make this change?"
-	if len(m.commands) > 1 {
-		title = fmt.Sprintf("Make these %d changes?", len(m.commands))
-	}
-	if m.screen == runScreen {
-		title = fmt.Sprintf("Working... %d of %d", min(m.step+1, len(m.commands)), len(m.commands))
-		if m.checking {
-			title = "Checking the result..."
-		}
-	}
-	text := m.textLines()
-	text = text[min(m.scroll, len(text)):]
-	text = text[:min(len(text), m.textHeight())]
-	width := m.textWidth()
-	box := []string{"+" + strings.Repeat("-", width+2) + "+"}
-	for _, line := range append([]string{titleStyle.Render(title), ""}, text...) {
-		box = append(box, "| "+pad(line, width)+" |")
-	}
-	box = append(box, box[0])
-
-	lines := m.listLines()
-	for len(lines) < m.bodyHeight() {
-		lines = append(lines, "")
-	}
-	left := max(0, (m.width-width-4)/2)
-	top := max(0, (m.bodyHeight()-len(box))/2)
-	for i := range lines {
-		plain := ansi.Strip(lines[i])
-		if i < top || i >= top+len(box) {
-			lines[i] = faintStyle.Render(plain)
-			continue
-		}
-		plain = pad(plain, m.width)
-		lines[i] = faintStyle.Render(ansi.Truncate(plain, left, "")) + box[i-top] +
-			faintStyle.Render(ansi.TruncateLeft(plain, left+width+4, ""))
-	}
-	return lines
-}
-
-// textWidth and textHeight are the space for textLines
-func (m *model) textWidth() int {
-	if m.screen == confirmScreen || m.screen == runScreen {
-		if m.showCommands {
-			return max(10, m.width-8)
-		}
-		return max(10, min(m.width-8, 66))
-	}
-	return max(10, m.width-1)
-}
-
-func (m *model) textHeight() int {
-	if m.screen == confirmScreen || m.screen == runScreen {
-		return max(1, m.bodyHeight()-4) // border and title
-	}
-	return m.bodyHeight()
-}
-
-// textLines is the text of the dialog, result and history screens, wrapped to the width
-func (m *model) textLines() []string {
-	var lines []string
-	add := func(style lipgloss.Style, indent, text string) {
-		for _, line := range wrap(text, max(6, m.textWidth()-len(indent))) {
-			lines = append(lines, style.Render(indent+line))
-		}
-	}
-	plain := lipgloss.NewStyle()
-	switch m.screen {
-	case confirmScreen, runScreen:
-		for i, cmd := range m.commands {
-			mark := ""
-			if m.screen == runScreen {
-				mark = "  "
-				switch {
-				case i < len(m.errs) && m.errs[i] != nil:
-					mark = "! "
-				case i < len(m.errs):
-					mark = "+ "
-				case i == m.step:
-					mark = "> "
-				}
-			}
-			add(titleStyle, mark, cmd.Sentence())
-			titles := make([]string, 0, len(cmd.Rows))
-			for _, row := range cmd.Rows {
-				titles = append(titles, row.Title)
-			}
-			add(plain, "  ", strings.Join(titles, ", "))
-			if m.showCommands {
-				add(faintStyle, "  ", cmd.String())
-			}
-			lines = append(lines, "")
-		}
-		if text := m.ownUserWarning(); text != "" {
-			add(warnStyle, "", text)
-			lines = append(lines, "")
-		}
-		lines = lines[:len(lines)-1]
-	case historyScreen:
-		for _, line := range m.history {
-			add(plain, "", line)
-		}
-	case resultScreen:
-		for _, f := range m.failures {
-			add(errorStyle, "  ", f.title)
-			for _, detail := range f.details {
-				add(plain, "    ", detail)
-			}
-			lines = append(lines, "")
-		}
-		if len(m.marked) > 0 {
-			add(plain, "  ", "What is not done is still marked.")
-		}
-	}
-	return lines
-}
-
-// ownUserWarning is shown if the user of the session could lose access
-func (m *model) ownUserWarning() string {
-	for _, cmd := range m.commands {
-		switch cmd.Kind {
-		case enableUser, addToGroup, subscribeApp:
-			continue
-		case unsubscribeApp:
-			for _, t := range cmd.Rows {
-				if t.ID == m.session.Tenant {
-					return fmt.Sprintf("Careful: %s is the tenant of this session.", t.Title)
-				}
-			}
-			continue
-		}
-		for _, u := range cmd.Rows {
-			if m.session.User != "" && (strings.EqualFold(u.ID, m.session.User) || strings.EqualFold(u.Title, m.session.User)) {
-				return fmt.Sprintf("Careful: %s is the user of this session. You could lose access.", u.Title)
-			}
-		}
+func (c columns) gap(next int) string {
+	if next > 0 {
+		return "  "
 	}
 	return ""
 }
 
-func names(rows []Row) string {
-	var list []string
-	for _, u := range rows {
-		list = append(list, u.Title)
+// columns shares the width. User names are often email addresses, so they get the most
+func (m *model) columns(width int) columns {
+	p := m.page()
+	c := columns{names: [3]string{"User", "Name", "Groups"}}
+	if p.list == tenantsList {
+		c.names = [3]string{"Tenant", "Company", "Applications"}
 	}
-	if len(list) > 3 {
-		list = append(list[:3], fmt.Sprintf("and %d more", len(rows)-3))
+	rest := max(1, width-6)
+	c.title = min(rest, max(8, min(p.titleWide, max(12, rest*45/100))))
+	rest -= c.title + 2
+	if rest >= 8 && p.nameWide > 0 {
+		c.name = min(rest, max(7, min(p.nameWide, rest*45/100)))
+		rest -= c.name + 2
 	}
-	return strings.Join(list, ", ")
+	if rest >= 8 {
+		c.groups = rest
+	}
+	return c
 }
 
-// wrap breaks a text only after a space or a comma, so the flags of a command stay whole. A
-// longer word is cut
-func wrap(s string, width int) []string {
-	var lines []string
-	line := ""
-	for word := range strings.SplitAfterSeq(strings.ReplaceAll(s, ",", ",\x00"), " ") {
-		for part := range strings.SplitSeq(word, "\x00") {
-			if ansi.StringWidth(line)+ansi.StringWidth(strings.TrimRight(part, " ")) > width {
-				lines = append(lines, strings.TrimRight(line, " "))
-				line = ""
-			}
-			for ansi.StringWidth(strings.TrimRight(part, " ")) > width {
-				head := ansi.Truncate(part, width, "")
-				lines = append(lines, head)
-				part = part[len(head):]
-			}
-			line += part
+func (m *model) row(p *page, i int, c columns, words []string, width int) string {
+	t, row := m.theme, p.shown[i]
+	base := lipgloss.NewStyle()
+	bar := " "
+	if i == p.cursor {
+		base = base.Background(t.row)
+		bar = symBar
+	}
+	barColor := t.accent
+	if m.focus == onPanel {
+		barColor = t.subtle
+	}
+	text := base
+	if !row.On {
+		text = base.Foreground(t.subtle)
+	}
+	mark := base.Render("  ")
+	if p.marked[row.ID] {
+		mark = base.Foreground(t.accent).Bold(true).Render(symYes + " ")
+		text = text.Bold(true)
+	}
+	state := base.Foreground(t.good).Render(symOn)
+	if !row.On {
+		state = base.Foreground(t.bad).Render(symOff)
+	}
+	if m.busy(p.list, row.ID) {
+		state = base.Foreground(t.accent).Render(spinner[m.spin%len(spinner)])
+	}
+	cell := func(s string, w int, style lipgloss.Style) string {
+		if w <= 0 {
+			return ""
+		}
+		return highlight(pad(s, w), words, style, style.Foreground(t.accent).Underline(true))
+	}
+	line := base.Foreground(barColor).Render(bar) + mark + state + base.Render(" ") + cell(row.Title, c.title, text) +
+		base.Render(c.gap(c.name)) + cell(row.Name, c.name, text.Bold(false)) + base.Render(c.gap(c.groups)) +
+		m.chips(p, row.ID, c.groups, base)
+	return line + base.Render(strings.Repeat(" ", max(0, width-ansi.StringWidth(line))))
+}
+
+// hue is the color of a group. It is the same in each row
+func (m *model) hue(p *page, id string) lipgloss.Style {
+	i := slices.IndexFunc(p.groups, func(g Group) bool { return g.ID == id })
+	return fg(m.theme.hues[max(0, i)%len(m.theme.hues)])
+}
+
+// chips shows the groups of a row, as many as fit
+func (m *model) chips(p *page, id string, width int, base lipgloss.Style) string {
+	if width <= 0 {
+		return ""
+	}
+	subtle := base.Foreground(m.theme.subtle)
+	ids, ok := p.member[id]
+	switch {
+	case p.memberErr[id] != nil:
+		return subtle.Render(pad("not loaded", width))
+	case !ok:
+		return subtle.Render("···")
+	}
+	var labels, hues []string
+	for _, g := range p.groups {
+		if slices.Contains(ids, g.ID) {
+			labels = append(labels, g.Label())
+			hues = append(hues, g.ID)
 		}
 	}
-	return append(lines, strings.TrimRight(line, " "))
+	// e.g. an application of another tenant, which is not in the own list
+	other := max(0, len(ids)-len(labels))
+	line, used := "", 0
+	for i, label := range labels {
+		left := len(labels) - i - 1 + other
+		space := width - used
+		if left > 0 {
+			space -= 4 // for the number of the others
+		}
+		w := ansi.StringWidth(label) + 2
+		if w > space && (i > 0 || space < 6) {
+			return line + subtle.Render(fmt.Sprintf("+%d", left+1))
+		}
+		line += m.hue(p, hues[i]).Background(m.theme.chip).Render(" "+ansi.Truncate(label, space-2, "…")+" ") + base.Render(" ")
+		used += min(w, space) + 1
+	}
+	if other > 0 && len(p.groups) > 0 {
+		line += subtle.Render(fmt.Sprintf("+%d", other))
+	}
+	return line
 }
 
-// pad makes the text exactly width cells wide
-func pad(s string, width int) string {
-	s = ansi.Truncate(s, width, "~")
-	return s + strings.Repeat(" ", max(0, width-ansi.StringWidth(s)))
+// ---- panel ----
+
+func (m *model) panelFrame(x, width int) []string {
+	t, p := m.theme, m.page()
+	rows := m.panelRows()
+	inner := width - 2
+	height := m.frameHeight() - 2
+	f := frame{color: t.border}
+	focused := m.focus == onPanel
+	if focused && m.popup == noPopup {
+		f.color = t.accent
+	}
+	if len(rows) == 0 {
+		return f.draw(nil, width, m.frameHeight())
+	}
+	head := m.panelHead(p, rows, inner)
+	if len(head)+6 > height {
+		head = head[:0] // a small terminal: the title is enough
+	}
+	f.title = bold.Render(rows[0].Title)
+	if len(rows) > 1 {
+		f.title = bold.Render(plural(len(rows), p.rowNoun()))
+	}
+
+	// the title of the groups, or what is typed to filter them
+	section := strings.ToUpper(p.groupNoun()[:1]) + p.groupNoun()[1:] + "s"
+	filter := " " + bold.Render(section)
+	if focused {
+		filter += "  " + fg(t.accent).Render("/ ") + m.groups.filter + fg(t.accent).Render("▏")
+		if m.groups.filter == "" {
+			filter += fg(t.subtle).Render("type to filter")
+		}
+	} else if m.session.canUpdate() {
+		filter = pad(filter, inner-7) + fg(t.subtle).Render("g edit")
+	}
+	lines := append(head, filter)
+	y := m.headLines() + 1
+	m.zone(x+1, y+len(lines)-1, inner, 1, m.focusPanel)
+
+	var buttons []string
+	if len(m.want) > 0 && focused {
+		buttons = []string{"", m.panelButtons(x+1, y+height-1, inner)}
+	}
+	space := max(1, height-len(lines)-len(buttons))
+	known, err := p.known(rows)
+	busy := m.anyBusy(p.list, rows)
+	groups := m.panelGroups()
+	switch {
+	case busy:
+		lines = append(lines, " "+m.spinner()+" "+fg(t.subtle).Render("Changing..."))
+	case err != nil:
+		for _, line := range wrap("Could not load: "+clean(err.Error()), max(6, inner-2)) {
+			lines = append(lines, " "+fg(t.bad).Render(line))
+		}
+	case known < len(rows) && !focused && len(p.reading) == 0:
+		lines = append(lines, " "+fg(t.subtle).Render(fmt.Sprintf("Press g to load them for %s", plural(len(rows), p.rowNoun()))))
+	case known < len(rows):
+		text := "Loading"
+		if len(rows) > 1 {
+			text = fmt.Sprintf("Loading %d of %d", known, len(rows))
+		}
+		lines = append(lines, " "+m.spinner()+" "+fg(t.subtle).Render(text))
+	case len(groups) == 0:
+		lines = append(lines, " "+fg(t.subtle).Render(fmt.Sprintf("No %s matches", p.groupNoun())))
+	default:
+		cursor := 0
+		if focused {
+			cursor = m.groups.cursor
+		}
+		from := max(0, min(cursor-space/2, len(groups)-space))
+		for i := from; i < min(len(groups), from+space); i++ {
+			m.zone(x+1, y+len(lines), inner, 1, func() tea.Cmd {
+				if cmd := m.focusPanel(); m.focus != onPanel {
+					return cmd
+				}
+				// the order is the same with and without the focus
+				m.groups.cursor = i
+				return m.toggleGroup(groups[i])
+			})
+			lines = append(lines, m.groupLine(p, rows, groups[i], focused && i == cursor, inner))
+		}
+	}
+	for len(lines) < height-len(buttons) {
+		lines = append(lines, "")
+	}
+	return f.draw(append(lines[:height-len(buttons)], buttons...), width, m.frameHeight())
+}
+
+func (m *model) focusPanel() tea.Cmd {
+	if m.focus == onPanel {
+		return nil
+	}
+	m.notice = ""
+	return m.openPanel()
+}
+
+// panelHead has the details above the groups
+func (m *model) panelHead(p *page, rows []Row, width int) []string {
+	t := m.theme
+	dot := func(on bool) string {
+		if on {
+			return fg(t.good).Render(symOn)
+		}
+		return fg(t.bad).Render(symOff)
+	}
+	if len(rows) == 1 {
+		row := rows[0]
+		lines := []string{""}
+		for i, text := range []string{row.Name, row.Extra} {
+			if text != "" && text != row.Title {
+				style := lipgloss.NewStyle()
+				if i > 0 {
+					style = fg(t.subtle)
+				}
+				lines = append(lines, " "+style.Render(ansi.Truncate(text, width-2, "…")))
+			}
+		}
+		return append(lines, " "+dot(row.On)+" "+p.stateName(row.On), "")
+	}
+	on := 0
+	var names []string
+	for _, row := range rows {
+		names = append(names, row.Title)
+		if row.On {
+			on++
+		}
+	}
+	lines := []string{""}
+	text := wrap(strings.Join(names, ", "), max(6, width-2))
+	for i, line := range text {
+		if i == 2 && len(text) > 3 {
+			lines = append(lines, " "+fg(t.subtle).Render("and more"))
+			break
+		}
+		lines = append(lines, " "+line)
+	}
+	state := ""
+	if on > 0 {
+		state = fmt.Sprintf(" %s %d %s", dot(true), on, p.stateName(true))
+	}
+	if on < len(rows) {
+		state += fmt.Sprintf(" %s %d %s", dot(false), len(rows)-on, p.stateName(false))
+	}
+	return append(lines, state, "")
+}
+
+func (m *model) groupLine(p *page, rows []Row, g Group, cursor bool, width int) string {
+	t := m.theme
+	base := lipgloss.NewStyle()
+	bar := " "
+	if cursor {
+		base, bar = base.Background(t.row), symBar
+	}
+	in := p.membersIn(rows, g.ID)
+	icon, note, text := "·", "", base.Foreground(t.subtle)
+	style := text
+	switch {
+	case in == len(rows):
+		icon, text, style = symYes, base, base.Foreground(t.good)
+	case in > 0:
+		icon, text, style = symSome, base, base.Foreground(t.good)
+		note = fmt.Sprintf("%d of %d", in, len(rows))
+	}
+	if want, changed := m.want[g.ID]; changed && m.focus == onPanel {
+		icon, note, style = symAdd, "add", base.Foreground(t.good).Bold(true)
+		n := len(rows) - in
+		if !want {
+			icon, note, style = symRemove, "remove", base.Foreground(t.bad).Bold(true)
+			n = in
+		}
+		if len(rows) > 1 {
+			note += fmt.Sprintf(" %d", n)
+		}
+		text = base.Bold(true)
+	}
+	name := pad(g.Label(), width-5-ansi.StringWidth(note))
+	return base.Foreground(t.accent).Render(bar) + style.Render(icon) + base.Render(" ") + text.Render(name) +
+		style.Render(" "+note+" ")
+}
+
+func (m *model) panelButtons(x, y, width int) string {
+	line := " "
+	for _, b := range []struct {
+		label, key string
+		main       bool
+	}{{"Review " + plural(len(m.want), "change") + " ⏎", "enter", true}, {"Discard esc", "", false}} {
+		text := m.button(b.label, b.main)
+		do := m.press(b.key)
+		if b.key == "" {
+			do = func() tea.Cmd { m.want = map[string]bool{}; return nil }
+		}
+		m.zone(x+ansi.StringWidth(line), y, ansi.StringWidth(text), 1, do)
+		line += text + " "
+	}
+	return ansi.Truncate(line, width, "")
+}
+
+func (m *model) button(label string, main bool) string {
+	style := lipgloss.NewStyle().Background(m.theme.chip)
+	if main {
+		style = lipgloss.NewStyle().Background(m.theme.accent).Foreground(m.theme.onAccent).Bold(true)
+	}
+	return style.Render("  " + label + "  ")
+}
+
+// ---- status and keys ----
+
+func (m *model) statusLine() string {
+	t := m.theme
+	j := m.current()
+	switch {
+	case m.quitting:
+		return " " + m.spinner() + " Finishing the current change before leaving. Ctrl+C again leaves now"
+	case m.notice != "" && m.noticeKind == noticeError:
+		return " " + fg(t.bad).Bold(true).Render(symNo+" ") + fg(t.bad).Render(ansi.Truncate(m.notice, m.width-4, "…"))
+	case m.notice != "" && m.noticeKind == noticeGood:
+		return " " + fg(t.good).Bold(true).Render(symYes+" ") + ansi.Truncate(m.notice, m.width-4, "…")
+	case m.notice != "":
+		return " " + fg(t.info).Render(ansi.Truncate(m.notice, m.width-2, "…"))
+	case j != nil:
+		text := j.commands[min(len(j.errs), len(j.commands)-1)].Sentence()
+		if len(j.commands) > 1 {
+			text += fmt.Sprintf(" (%d of %d)", min(len(j.errs)+1, len(j.commands)), len(j.commands))
+		}
+		if j.state == jobChecking {
+			text = "Checking the result: " + j.sentence()
+		}
+		waiting := 0
+		for _, other := range m.jobs {
+			if other.state == jobWaiting {
+				waiting++
+			}
+		}
+		if waiting > 0 {
+			text += fmt.Sprintf(", %d more waiting", waiting)
+		}
+		return " " + m.spinner() + " " + ansi.Truncate(text, max(0, m.width-4), "…")
+	}
+	return ""
+}
+
+func (m *model) keyLine(y int) string {
+	t, p := m.theme, m.page()
+	var keys []string // the key, then what it does
+	last := []string{"?", "help"}
+	switch {
+	case m.quitting:
+		return ""
+	case m.popup == pickPopup:
+		keys, last = []string{"enter", "choose", "type", "filter", "esc", "close"}, nil
+	case m.popup == confirmPopup:
+		keys, last = []string{"y", "apply", "esc", "cancel", "c", "show commands"}, nil
+		if m.showCommands {
+			keys[5] = "hide commands"
+		}
+	case m.popup == changesPopup:
+		keys, last = []string{"esc", "close", "c", "show commands"}, nil
+		if m.showCommands {
+			keys[3] = "hide commands"
+		}
+		if slices.ContainsFunc(m.jobs, func(j *job) bool { return j.state == jobFailed && !j.retried && len(j.open) > 0 }) {
+			keys = append(keys, "r", "try again")
+		}
+		if m.current() != nil {
+			keys = append(keys, "x", "stop")
+		}
+	case m.popup == helpPopup:
+		keys, last = []string{"esc", "close"}, nil
+	case m.focus == onPanel:
+		keys, last = []string{"space", "add or remove", "enter", "review", "type", "filter", "esc", "back"}, nil
+		if !m.session.canUpdate() {
+			keys = []string{"type", "filter", "esc", "back"}
+		}
+	case m.focus == onSearch:
+		keys, last = []string{"enter", "keep", "esc", "clear", "↑↓", "move"}, nil
+	default:
+		keys = []string{"/", "search", "space", "select", "a", "all", "g", p.groupNoun() + "s"}
+		if m.session.canUpdate() && p.list != tenantsList {
+			keys = append(keys, "e", "enable", "d", "disable")
+		}
+		keys = append(keys, "f", "by "+p.groupNoun())
+		if len(m.jobs) > 0 {
+			keys = append(keys, "u", "undo", "c", "changes")
+		}
+		last = []string{"?", "help", "q", "quit"}
+	}
+	gap := "   "
+	if m.width < 100 {
+		gap = "  "
+	}
+	width := func(pairs []string) int {
+		n := 0
+		for i := 0; i < len(pairs); i += 2 {
+			n += ansi.StringWidth(pairs[i]) + ansi.StringWidth(pairs[i+1]) + 1 + len(gap)
+		}
+		return n
+	}
+	// a small terminal shows the most important keys, "?" has them all
+	for _, key := range []string{"f", "a", "c", "↑↓", "space", "u", "e", "d", "/", "type"} {
+		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
+			keys = slices.Delete(keys, i, i+2)
+		}
+	}
+	line := " "
+	all := slices.Concat(keys, last)
+	for i := 0; i < len(all); i += 2 {
+		text := fg(t.accent).Bold(true).Render(all[i]) + " " + fg(t.subtle).Render(all[i+1])
+		if key := all[i]; key != "type" && key != "↑↓" {
+			m.zone(ansi.StringWidth(line), y, ansi.StringWidth(text), 1, m.press(key))
+		}
+		line += text + gap
+	}
+	return strings.TrimRight(line, " ")
 }
