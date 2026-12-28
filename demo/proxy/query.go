@@ -40,7 +40,7 @@ func checkQuery(query string) error {
 		return fmt.Errorf("invalid order %q", order)
 	}
 	filter = strings.TrimSpace(filter)
-	if filter == "" && sorted {
+	if (filter == "" || filter == "$filter=") && sorted { // c8y devices list sends the second one
 		return nil
 	}
 	p := &parser{}

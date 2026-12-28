@@ -35,7 +35,7 @@ type terminal struct {
 func openAdmin(t *testing.T, env string, args ...string) *terminal {
 	t.Helper()
 	cmd := exec.Command("c8y", args...)
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", env)
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "SSH_CONNECTION=test", env) // over SSH the clipboard of this computer is not used
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 120})
 	if err != nil {
 		t.Fatal(err)
@@ -509,8 +509,26 @@ func TestE2EDevices(t *testing.T) {
 	term.send("\r")
 	term.wait("Overview", "Alarms", "SN-48000", "Berlin")
 	term.send("4")
-	term.wait(`"c8y_Firmware": {`)
+	term.wait("▾ c8y_Firmware: {2}", "/ filter")
 	term.snap("22-json")
+	term.send("/software -url -.type\r")
+	term.wait("▾ c8y_SoftwareList: [48]", "▸ 0: {2 of 3}", "properties")
+	term.waitGone("c8y_Firmware")
+	term.snap("30-filter")
+	term.send("\x1b[B\x1b[C\x1b[B") // the first package, open it, its name
+	term.wait("▾ 0: {2 of 3}")
+	term.send("p")
+	term.wait("Copied the path c8y_SoftwareList.0.name")
+	// the filter stays for the next device
+	term.send("\x1b")
+	term.wait("─ Devices")
+	term.esc()
+	term.send("/pump 011\r\r4")
+	term.wait("─ Pump 011 ─", "/ software -url -.type", "▾ 0: {2 of 3}")
+	term.waitGone("c8y_Firmware")
+	if got := c8y(t, "inventory", "get", "--id", deviceID(t, "Pump 011"), "--select", "c8y_SoftwareList.0.name", "-o", "json"); !strings.Contains(got, `"alsa-utils"`) || strings.Contains(got, "bash") {
+		t.Errorf("the copied path does not work for --select: %s", got)
+	}
 	term.send("q")
 	term.waitExit()
 }

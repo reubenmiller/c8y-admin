@@ -109,10 +109,23 @@ awk -v n="$DEVICES" 'BEGIN {
 }' >"$WORK/devices.csv"
 cat >"$WORK/device.jsonnet" <<'JSONNET'
 local row = input.value;
+local packages = ['alsa-utils', 'bash', 'busybox', 'curl', 'dbus', 'dnsmasq', 'dropbear', 'e2fsprogs', 'ethtool', 'gawk', 'gzip', 'htop',
+    'iproute2', 'iptables', 'jq', 'kmod', 'less', 'libcurl', 'libssl', 'logrotate', 'mosquitto', 'nano', 'netbase', 'nftables', 'openssl',
+    'opkg', 'pciutils', 'procps', 'python3', 'rsync', 'sed', 'sqlite', 'strace', 'sudo', 'systemd', 'tar', 'tcpdump', 'tedge', 'tedge-agent',
+    'tedge-mapper', 'tzdata', 'udev', 'usbutils', 'util-linux', 'vim', 'wget', 'xz', 'zlib'];
 {
     name: row.name, type: row.type, c8y_IsDevice: {}, com_cumulocity_model_Agent: {},
     c8y_Hardware: { serialNumber: row.serial, model: row.model, revision: '1.2' },
     c8y_Firmware: { name: 'demo-os', version: '4.2.1' },
+    c8y_SoftwareList: [
+        { name: packages[i], version: '%d.%d.%d' % [1 + i % 5, i % 9, i % 4], url: 'https://packages.example.com/' + packages[i] + '.ipk' }
+        for i in std.range(0, std.length(packages) - 1)
+    ],
+    c8y_Network: {
+        c8y_LAN: { name: 'eth0', ip: '192.0.2.10', netmask: '255.255.255.0', mac: '02:00:00:00:00:01', enabled: 1 },
+        c8y_DHCP: { enabled: 0, dns1: '192.0.2.1', addrRange: { start: '192.0.2.100', end: '192.0.2.200' } },
+    },
+    c8y_Notes: { text: 'Installed next to the cooling unit. The power supply was replaced in spring, and the sensor was calibrated afterwards. Call the control room before a restart.' },
     c8y_Agent: { name: 'demo-agent', version: '1.0.0' },
     c8y_SupportedOperations: ['c8y_Restart'] + (if row.type == 'demo_Meter' then [] else ['c8y_Command']),
     c8y_RequiredAvailability: { responseInterval: 60 },

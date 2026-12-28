@@ -1,8 +1,8 @@
 package main
 
 import (
+	"bytes"
 	"slices"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -17,10 +17,7 @@ type detailKey struct {
 // detail is what is only read for one row: the whole JSON, and for a device what happens on it
 type detail struct {
 	doc      []byte
-	lines    []string // the JSON for the screen
-	drawn    []string // lines with colors, for this width
-	width    int
-	dark     bool
+	root     *node // the same for the screen
 	activity Activity
 	err      error
 	loading  bool
@@ -44,6 +41,7 @@ type openPage struct {
 	section section
 	cursor  int // in alarms and operations
 	scroll  int
+	json    tree
 }
 
 type (
@@ -154,11 +152,10 @@ func (m *model) detailRead(msg detailMsg) tea.Cmd {
 	}
 	d.loading, d.loaded, d.err = false, true, msg.err
 	if msg.doc != nil {
-		d.doc, d.drawn = msg.doc, nil
-		d.lines = strings.Split(string(pretty(linksLast(msg.doc))), "\n")
-		for i := range d.lines {
-			d.lines[i] = clean(d.lines[i])
+		if d.root == nil || !bytes.Equal(d.doc, msg.doc) {
+			d.root = newTree(linksLast(msg.doc))
 		}
+		d.doc = msg.doc
 		if msg.key.list.remote() {
 			row := inventoryRow(msg.key.list, msg.doc)
 			m.pages[msg.key.list].replace(row)
@@ -184,13 +181,16 @@ func linksLast(doc []byte) []byte {
 	}
 	var links []field
 	all = slices.DeleteFunc(all, func(f field) bool {
-		link := f.name == "self" || strings.HasPrefix(f.name, "child") || strings.HasSuffix(f.name, "Parents")
-		if link {
+		if isLink(f.name) {
 			links = append(links, f)
 		}
-		return link
+		return isLink(f.name)
 	})
 	return object(append(all, links...))
+}
+
+func isLink(name string) bool {
+	return slices.Contains([]string{"self", "childDevices", "childAssets", "childAdditions", "deviceParents", "assetParents", "additionParents"}, name)
 }
 
 // pageItems are the lines with a cursor
@@ -198,9 +198,14 @@ func (m *model) pageItems() []Item {
 	return m.details[m.open.key].items(m.open.section)
 }
 
-func (m *model) pageKey(key string) tea.Cmd {
+func (m *model) pageKey(key, text string) tea.Cmd {
 	m.notice = ""
 	o := m.open
+	if v := m.openTree(); v != nil {
+		if cmd, ok := m.treeKey(v, key, text); ok {
+			return cmd
+		}
+	}
 	sections := o.sections()
 	at := slices.Index(sections, o.section)
 	switch key {
@@ -235,7 +240,7 @@ func (m *model) pageKey(key string) tea.Cmd {
 		return m.startOperation([]Row{o.row}, key == "s")
 	case "enter", "space":
 		if items := m.pageItems(); o.cursor < len(items) {
-			m.item, m.popup, m.scroll = items[o.cursor], itemPopup, 0
+			m.openItem(items[o.cursor])
 		}
 	default:
 		by, ok := map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -m.pageRows(), "pgdown": m.pageRows(),
@@ -251,6 +256,10 @@ func (m *model) goTo(s section) { m.open.section, m.open.cursor, m.open.scroll =
 
 func (m *model) scrollPage(by int) {
 	o := m.open
+	if v := m.openTree(); v != nil {
+		v.move(by)
+		return
+	}
 	if o.section == alarmsSection || o.section == operationsSection {
 		o.cursor = max(0, min(o.cursor+by, len(m.pageItems())-1))
 		return

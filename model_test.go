@@ -762,7 +762,7 @@ func TestEveryScreenFitsTheTerminal(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 5}, {5, 2}, {96, 20}, {200, 50}} {
 		m := start(b, "dev")
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, keys := range []string{"?", "down", "esc", "f", "esc", "a", "/ g r o", "esc", "a", "end", "g", "down down space down space", "enter", "down down down", "c", "y", "c", "c", "esc", "a", "d", "c", "esc", "u", "esc", "5", "3", "a", "o", "down", "esc", "s", "l s", "enter", "y", "esc", "esc", "enter", "tab", "enter", "esc", "tab", "tab", "down", "esc", "4", "v", "esc"} {
+		for _, keys := range []string{"?", "down", "esc", "f", "esc", "a", "/ g r o", "esc", "a", "end", "g", "down down space down space", "enter", "down down down", "c", "y", "c", "c", "esc", "a", "d", "c", "esc", "u", "esc", "5", "3", "a", "o", "down", "esc", "s", "l s", "enter", "y", "esc", "esc", "enter", "tab", "enter", "esc", "tab", "tab", "down", "esc", "4", "v", "enter", "- z z", "/ x y", "esc", "/ n a", "enter", "esc"} {
 			press(m, keys)
 			lines := strings.Split(screenText(m), "\n")
 			if len(lines) > size[1] {
@@ -915,6 +915,12 @@ func TestSnapshots(t *testing.T) {
 	snap("16-narrow")
 	press(m, "enter")
 	snap("17-narrow-page")
+	press(m, "tab tab tab / s e r")
+	snap("18-narrow-json")
+	resize(118, 30)
+	m.theme = newTheme(false)
+	press(m, "esc down down")
+	snap("19-light-json")
 }
 
 func TestCommandText(t *testing.T) {

@@ -667,7 +667,21 @@ func (m *model) keyLine(y int) string {
 		if m.current() != nil {
 			keys = append(keys, "x", "stop")
 		}
-	case m.popup == helpPopup || m.popup == itemPopup:
+	case m.openTree() != nil:
+		v := m.openTree()
+		if v.typing {
+			keys, last = []string{"type", "name  -hide  =value", "enter", "keep", "esc", "clear", "↑↓", "move"}, nil
+			break
+		}
+		keys = []string{"/", "filter", "enter", "fold", "z", "fold all", "-", "hide", "+", "only this", "y", "copy", "p", "copy path"}
+		last = []string{"esc", "close"}
+		if m.popup == noPopup {
+			if m.session.canUpdate() {
+				keys = append(keys, "e", "edit")
+			}
+			last = []string{"esc", "back", "?", "help"}
+		}
+	case m.popup == helpPopup:
 		keys, last = []string{"↑↓", "scroll", "esc", "close"}, nil
 	case m.popup == draftPopup:
 		keys, last = []string{"e", "edit again", "esc", "discard"}, nil
@@ -747,7 +761,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"v", "f", "a", "c", "↑↓", "space", "u", "o", "e", "d", "tab", "/", "type"} {
+	for _, key := range []string{"p", "v", "f", "a", "c", "↑↓", "space", "u", "o", "e", "d", "tab", "y", "z", "+", "/", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}

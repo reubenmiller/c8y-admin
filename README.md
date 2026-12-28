@@ -71,7 +71,33 @@ For devices and device groups:
 | `e` | edit the JSON |
 | `v` | show the JSON. This works in all lists, and `e` edits it from there |
 
-On the page of a device, `tab` goes to the next part, and enter shows a whole alarm or operation with its output.
+On the page of a device, `tab` or `1` to `4` go to another part, and enter shows a whole alarm or operation with its output.
+
+### Read JSON
+
+The JSON is a tree. Links to other objects, long lists and the entries of lists start folded, and a folded line shows what is inside.
+
+| Key | |
+|---|---|
+| enter, `←`, `→` | fold and unfold. `←` also goes to the property around it |
+| `z` | fold everything, again to unfold everything |
+| `/` | filter. Enter keeps it, escape clears it |
+| `-` | hide the property at the cursor. In a list, it is hidden in all entries |
+| `+` | show only the property at the cursor |
+| backspace | remove the last word of the filter |
+| `y`, `p` | copy the value, or the path for `--select` |
+
+The filter has words with spaces between them. `-` and `+` write into it too, so you always see why something is missing, and how many properties are shown.
+
+| Word | Shows |
+|---|---|
+| `software` | properties with this in the name, and all they have |
+| `c8y_*` | names which match as a whole |
+| `=SN-48` | properties with this in the value |
+| `.c8y_Hardware.model` | exactly this property. `.list[].url` is the one of all entries |
+| `-url`, `-.type`, `-=null` | the same words with a minus hide |
+
+For example, `software -url` shows the software list without the addresses. The filter and the folds stay for the next device, until you close the screen. Each kind of object has its own. Editing always opens the whole JSON.
 
 ### Edit JSON
 

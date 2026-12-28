@@ -71,12 +71,21 @@ func (m *model) pageFrame() []string {
 		}
 		line += " "
 	}
-	body, rows := m.pageBody(), m.pageRows()
+	rows := m.pageRows()
+	if v := m.shownTree(); v != nil {
+		lines := m.treeLines(v, 1, top+2, inner, rows)
+		if d == nil || !d.loaded {
+			lines = m.pageBody()
+		}
+		f.offset, f.total = v.offset, len(v.lines)+2
+		return f.draw(append([]string{line, m.filterLine(v, 1, top+1, inner)}, lines...), m.width, m.frameHeight())
+	}
+	body := m.pageBody()
 	from := max(0, min(o.scroll, len(body)-rows))
 	if items := m.pageItems(); len(items) > 0 {
 		from = max(0, min(o.cursor-rows/2, len(body)-rows))
 		for i := from; i < min(len(items), from+rows); i++ {
-			m.zone(1, top+2+i-from, inner, 1, func() tea.Cmd { o.cursor = i; return m.pageKey("enter") })
+			m.zone(1, top+2+i-from, inner, 1, func() tea.Cmd { o.cursor = i; return m.pageKey("enter", "") })
 		}
 	}
 	f.offset, f.total = from, len(body)+2
@@ -88,19 +97,11 @@ func (m *model) pageBody() []string {
 	t, o, width := m.theme, m.open, m.width-4
 	d := m.details[o.key]
 	note := func(text string) []string { return []string{"  " + fg(t.subtle).Render(text)} }
-	var lines []string
-	if d != nil && d.err != nil {
-		for _, text := range wrap("Could not load everything: "+clean(d.err.Error())+". Press r to try again.", max(6, width-2)) {
-			lines = append(lines, "  "+fg(t.bad).Render(text))
-		}
-	}
 	if d == nil || !d.loaded {
 		return []string{"  " + m.spinner() + " " + fg(t.subtle).Render("Loading")}
 	}
-	switch o.section {
-	case jsonSection:
-		return append(lines, d.wrapped(width, t)...)
-	case overviewSection:
+	lines := m.detailError(d)
+	if o.section == overviewSection {
 		return append(lines, m.overview(o.row, d, width, 5)...)
 	}
 	items := d.items(o.section)
@@ -121,33 +122,15 @@ func (m *model) pageBody() []string {
 	return lines
 }
 
-// wrapped returns the JSON with long lines broken. It is kept, as it can have thousands of lines
-func (d *detail) wrapped(width int, t theme) []string {
-	if d.width != width || d.dark != t.dark || d.drawn == nil {
-		d.width, d.dark, d.drawn = width, t.dark, jsonLines(d.lines, width, t)
+func (m *model) detailError(d *detail) []string {
+	if d.err == nil {
+		return nil
 	}
-	return d.drawn
-}
-
-// jsonLines colors the names, and breaks long lines
-func jsonLines(lines []string, width int, t theme) []string {
-	out := []string{}
-	for _, line := range lines {
-		indent := len(line) - len(strings.TrimLeft(line, " "))
-		name := 0
-		if strings.HasPrefix(line[indent:], `"`) {
-			if i := strings.Index(line, `": `); i > 0 {
-				name = i + 1
-			}
-		}
-		for i, part := range cut(line, max(10, width)) {
-			if i == 0 && name > 0 && name <= len(part) {
-				part = fg(t.info).Render(part[:name]) + part[name:]
-			}
-			out = append(out, "  "+part)
-		}
+	var lines []string
+	for _, text := range wrap("Could not load everything: "+clean(d.err.Error())+". Press r to try again.", max(6, m.width-6)) {
+		lines = append(lines, "  "+fg(m.theme.bad).Render(text))
 	}
-	return out
+	return lines
 }
 
 // cut breaks a line at the width, also inside words
@@ -573,7 +556,8 @@ func (m *model) draftLines(width int) []string {
 	return append(lines, "", "  Nothing was sent. Your text is kept until you close this.")
 }
 
-func (m *model) itemLines(width int) []string {
+// itemHead is the output of an operation, above its JSON
+func (m *model) itemHead(width int) []string {
 	doc := m.item.Doc
 	var lines []string
 	for _, part := range [][2]string{{"Reason", "failureReason"}, {"Output", "c8y_Command.result"}} {
@@ -585,9 +569,5 @@ func (m *model) itemLines(width int) []string {
 			lines = append(lines, "")
 		}
 	}
-	var text []string
-	for line := range strings.SplitSeq(string(pretty(doc)), "\n") {
-		text = append(text, clean(line))
-	}
-	return append(lines, jsonLines(text, width-4, m.theme)...)
+	return lines
 }

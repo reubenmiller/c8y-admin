@@ -150,6 +150,16 @@ func TestKeysWaitForTheSearch(t *testing.T) {
 	drain(m, search)
 	wantText(t, m, "Shell command on Valve 3", "$ ls")
 	press(m, "esc esc")
+	// after enter, the keys are for the page
+	_ = send(m, "/")
+	_ = send(m, "v")
+	search = send(m, "enter")
+	for _, key := range []string{"enter", "4", "/", "q", "1"} {
+		_ = send(m, key)
+	}
+	drain(m, search)
+	wantText(t, m, "╭─ Valve 3", "/ q1▏")
+	press(m, "esc esc esc")
 	// nothing happens if the search finds nothing or fails
 	for _, err := range []error{nil, errors.New("no access")} {
 		b.noFind = err
@@ -177,11 +187,11 @@ func TestDevicePage(t *testing.T) {
 	press(m, "enter")
 	wantText(t, m, "╭─ Pump 1", "Overview", "Alarms 1", "Operations 1", "Too hot", "5 min ago", "$ ls")
 	press(m, "tab enter")
-	wantText(t, m, `"text": "Too hot"`)
+	wantText(t, m, `text: "Too hot"`)
 	press(m, "esc tab enter")
 	wantText(t, m, "Output", "    one", "    two")
 	press(m, "esc tab end")
-	wantText(t, m, `"big": 12345678901234567`)
+	wantText(t, m, `big: 12345678901234567`)
 	press(m, "esc")
 	wantText(t, m, "╭─ Devices")
 	if len(b.ran) > 0 {
@@ -288,7 +298,7 @@ func TestEditGroupAndUser(t *testing.T) {
 	b.ran = nil
 	seen := editor(m, replace("true", "false"))
 	press(m, "1 v")
-	wantText(t, m, `"userName": "adoe"`)
+	wantText(t, m, `userName: "adoe"`)
 	press(m, "e")
 	if strings.Contains((*seen)[0], "roles") || strings.Contains((*seen)[0], "userName") {
 		t.Error((*seen)[0])
@@ -381,7 +391,7 @@ func TestReadOnlyDevices(t *testing.T) {
 		press(m, "esc")
 	}
 	press(m, "enter 4")
-	wantText(t, m, `"name": "Pump 1"`)
+	wantText(t, m, `name: "Pump 1"`)
 	wantRan(t, b)
 }
 

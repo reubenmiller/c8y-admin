@@ -10,16 +10,21 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// drawPopup draws the open popup in the middle of the lines
-func (m *model) drawPopup(lines []string) []string {
-	t := m.theme
+func (m *model) popupWidth() int {
 	wide := max(12, min(m.width-4, 68))
-	if m.showCommands && m.popup != pickPopup && m.popup != helpPopup {
+	if m.showCommands && m.popup != pickPopup && m.popup != helpPopup && m.popup != itemPopup {
 		wide = max(12, min(m.width-4, 116))
 	}
 	if m.popup == resultPopup || m.popup == itemPopup || (m.popup == confirmPopup && len(m.proposed.commands[0].Preview) > 0) {
 		wide = max(wide, min(m.width-4, 100))
 	}
+	return wide
+}
+
+// drawPopup draws the open popup in the middle of the lines
+func (m *model) drawPopup(lines []string) []string {
+	t, wide := m.theme, m.popupWidth()
+	var v *tree
 	f := frame{color: t.accent}
 	var body, foot []string
 	cursor := -1 // the line which must be visible, otherwise m.scroll is used
@@ -75,7 +80,8 @@ func (m *model) drawPopup(lines []string) []string {
 		}
 	case itemPopup:
 		f.title = bold.Render(m.item.Title)
-		body = m.itemLines(wide - 2)
+		v = m.openTree()
+		body = make([]string, max(1, len(v.lines))) // drawn when the position is known
 	}
 
 	head := []string{""}
@@ -89,6 +95,9 @@ func (m *model) drawPopup(lines []string) []string {
 	if m.popup == shellPopup {
 		head = []string{"", m.shellInput(wide - 2), ""}
 	}
+	if v != nil {
+		head = []string{"", ""}
+	}
 	if len(foot) == 0 {
 		foot = []string{""}
 	}
@@ -97,11 +106,17 @@ func (m *model) drawPopup(lines []string) []string {
 	if m.popup == pickPopup {
 		content = max(1, len(m.page().groups))
 	}
+	if v != nil {
+		content = max(content, v.most)
+	}
 	space := max(1, min(content, len(lines)-2-len(head)-len(foot)))
 	m.scrollable = max(0, len(body)-space)
 	from := min(m.scroll, m.scrollable)
 	if cursor >= 0 {
 		from = max(0, min(cursor-space/2, m.scrollable))
+	}
+	if v != nil {
+		from = v.show(space)
 	}
 	visible := body[from:min(len(body), from+space)]
 	if len(body) > space {
@@ -111,6 +126,10 @@ func (m *model) drawPopup(lines []string) []string {
 	x, y := max(0, (m.width-wide)/2), max(0, (len(lines)-height)/2)
 	if m.popup == confirmPopup {
 		foot[0], foot[1] = "", m.confirmButtons(x+1, y+height-2, wide-2)
+	}
+	if v != nil {
+		head[0] = m.filterLine(v, x+1, y+1, wide-2)
+		visible = m.treeLines(v, x+1, y+1+len(head), wide-2, space)
 	}
 	if click != nil {
 		for i := range visible {
@@ -345,6 +364,13 @@ func (m *model) helpLines() []string {
 		{"enter", "page of the device, devices of the group"},
 		{"s", "send a shell command"},
 		{"o", "send a restart or your own operation"},
+		{"", "JSON"},
+		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
+		{"-  +", "hide the property, show only this one"},
+		{"backspace", "remove the last word of the filter"},
+		{"enter  ← →", "fold, unfold"},
+		{"z", "fold or unfold all"},
+		{"y  p", "copy the value, copy the path for --select"},
 		{"", "Symbols"},
 		{symOn + "  " + symOff, "enabled or available, or not"},
 		{symYes + "  " + symSome, "all or some of the selected rows have it"},

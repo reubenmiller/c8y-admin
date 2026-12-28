@@ -95,8 +95,12 @@ type model struct {
 	details map[detailKey]*detail
 	open    *openPage
 	item    Item
-	resting bool
-	early   [][2]string // keys which were pressed before the result of a search was there
+	// treeStates has the filter and the folds of each kind of JSON
+	treeStates map[string]*treeState
+	itemTree   tree
+	copyText   func(string) tea.Cmd
+	resting    bool
+	early      [][2]string // keys which were pressed before the result of a search was there
 
 	draft     *draft
 	preparing string // shown while something is read before a dialog
@@ -136,7 +140,8 @@ func newModel(backend Backend, session Session) *model {
 	m := &model{backend: backend, session: session, width: 80, height: 24, theme: newTheme(true),
 		spinTime: 80 * time.Millisecond, noticeTime: 8 * time.Second,
 		restTime: 200 * time.Millisecond, pollTime: time.Second, refreshTime: 5 * time.Second, now: time.Now,
-		details: map[detailKey]*detail{}, openEditor: runEditor}
+		details: map[detailKey]*detail{}, openEditor: runEditor,
+		treeStates: map[string]*treeState{}, copyText: copyToClipboard}
 	for i := range m.pages {
 		m.pages[i] = newPage(list(i), backend)
 	}
@@ -349,18 +354,30 @@ func (m *model) key(key, text string) tea.Cmd {
 		return m.shellKey(key, text)
 	case resultPopup:
 		return m.resultKey(key)
-	case helpPopup, itemPopup:
+	case itemPopup:
+		m.notice = ""
+		if cmd, ok := m.treeKey(m.openTree(), key, text); ok {
+			return cmd
+		}
+		if key == "esc" || key == "q" || key == "backspace" {
+			m.popup = noPopup
+		}
+		return nil
+	case helpPopup:
 		if !m.scrollKey(key) {
 			m.popup = noPopup
 		}
 		return nil
 	}
 	if m.focus == onList && m.page().stale() {
-		switch key {
-		case "esc", "/", "q", "?", "1", "2", "3", "4", "5":
+		switch {
+		case key == "esc":
 			m.early = nil
+		case len(m.early) == 0 && slices.Contains([]string{"/", "q", "?", "1", "2", "3", "4", "5"}, key):
+			// these are not for a row
 		default:
-			// otherwise the key would be for a row of the last search
+			// otherwise the key would be for a row of the last search. After enter, all keys are
+			// for the page which opens
 			m.early = append(m.early, [2]string{key, text})
 			return nil
 		}
@@ -371,7 +388,7 @@ func (m *model) key(key, text string) tea.Cmd {
 	case onSearch:
 		return m.searchKey(key, text)
 	case onPage:
-		return m.pageKey(key)
+		return m.pageKey(key, text)
 	}
 	return m.listKey(key)
 }
@@ -400,6 +417,10 @@ func (m *model) paste(text string) tea.Cmd {
 		m.shell += text
 	case m.popup == pickPopup:
 		m.pick = groupList{filter: m.pick.filter + text}
+	case m.openTree() != nil:
+		if v := m.openTree(); v.typing {
+			m.treeKey(v, "", text)
+		}
 	case m.popup != noPopup:
 	case m.focus == onPanel:
 		m.groups = groupList{filter: m.groups.filter + text}
@@ -828,6 +849,8 @@ func (m *model) wheel(button tea.MouseButton) {
 		m.pick.key(key, "", len(m.pick.match(m.page().groups)))
 	case m.popup == operationPopup:
 		m.operationKey(key)
+	case m.popup == itemPopup:
+		m.openTree().move(by)
 	case m.popup != noPopup:
 		m.scrollKey(key)
 	case m.focus == onPage:
