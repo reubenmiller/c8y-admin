@@ -18,6 +18,7 @@ const (
 	onList focus = iota
 	onSearch
 	onPanel // the groups at the right
+	onPage  // the page of one row
 )
 
 type popup int
@@ -28,6 +29,11 @@ const (
 	confirmPopup
 	changesPopup
 	helpPopup
+	draftPopup     // a text which can't be used
+	operationPopup // the kind of operation
+	shellPopup
+	resultPopup // the results of operations
+	itemPopup   // the JSON of an alarm or operation
 )
 
 // Session is shown at the top, and decides which changes are possible
@@ -66,7 +72,7 @@ type model struct {
 	width   int
 	height  int
 	theme   theme
-	pages   [3]*page
+	pages   [5]*page
 	list    list
 	focus   focus
 	popup   popup
@@ -86,6 +92,24 @@ type model struct {
 	scroll     int
 	scrollable int // number of lines which don't fit, set by View
 
+	details map[detailKey]*detail
+	open    *openPage
+	item    Item
+	resting bool
+	early   [][2]string // keys which were pressed before the result of a search was there
+
+	draft     *draft
+	preparing string // shown while something is read before a dialog
+	// openEditor is another function in tests
+	openEditor func(draft) tea.Cmd
+
+	opTargets    []Row
+	opCursor     int
+	shell        string
+	shellHistory []string
+	shellAt      int
+	result       *job
+
 	jobs     []*job
 	quitting bool
 	// showCommands adds the c8y commands to the dialogs, and prints them at the end
@@ -98,15 +122,21 @@ type model struct {
 	spin    int
 	ticking bool
 	// Times are 0 in tests: no animation, and notices stay
-	spinTime   time.Duration
-	noticeTime time.Duration
+	spinTime    time.Duration
+	noticeTime  time.Duration
+	restTime    time.Duration // before the details of a row are read
+	pollTime    time.Duration // between two questions for the status of an operation
+	refreshTime time.Duration // for a page with running operations
+	now         func() time.Time
 
 	zones []zone // what can be clicked, set by View
 }
 
 func newModel(backend Backend, session Session) *model {
 	m := &model{backend: backend, session: session, width: 80, height: 24, theme: newTheme(true),
-		spinTime: 80 * time.Millisecond, noticeTime: 8 * time.Second}
+		spinTime: 80 * time.Millisecond, noticeTime: 8 * time.Second,
+		restTime: 200 * time.Millisecond, pollTime: time.Second, refreshTime: 5 * time.Second, now: time.Now,
+		details: map[detailKey]*detail{}, openEditor: runEditor}
 	for i := range m.pages {
 		m.pages[i] = newPage(list(i), backend)
 	}
@@ -136,7 +166,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		cmd = m.key(msg.String(), msg.Text)
 	case tea.PasteMsg:
-		m.paste(clean(msg.Content))
+		cmd = m.paste(clean(msg.Content))
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft && !m.quitting {
 			cmd = m.click(msg.X, msg.Y)
@@ -146,11 +176,43 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case rowsMsg, groupsMsg, onlyMsg, memberMsg:
 		cmd = m.loaded(msg)
 	case doneMsg:
-		cmd = m.commandDone(msg.err)
+		cmd = m.commandDone(msg)
+	case afterMsg:
+		msg.job.after, msg.job.afterErr = msg.doc, msg.err
+		if l := msg.job.list; msg.err == nil && l.remote() {
+			m.pages[l].replace(inventoryRow(l, msg.doc))
+		}
+	case searchMsg:
+		if p := m.pages[msg.list]; msg.typed == p.typed {
+			cmd = p.load()
+		}
+	case restMsg:
+		cmd = m.rested(msg)
+	case refreshMsg:
+		m.outdated(msg.key.list, msg.key.id)
+	case detailMsg:
+		cmd = m.detailRead(msg)
+	case draftMsg:
+		m.preparing = ""
+		if msg.err != nil {
+			cmd = m.notify(noticeError, "Could not read the JSON: "+msg.err.Error())
+		} else if !m.quitting {
+			cmd = m.openEditor(msg.draft)
+		}
+	case editedMsg:
+		cmd = m.edited(msg)
+	case currentMsg:
+		m.preparing = ""
+		cmd = m.confirmEdit(msg)
+	case pollMsg:
+		cmd = m.readStatus(msg.job)
+	case statusMsg:
+		cmd = m.statusRead(msg)
 	}
+	cmd = tea.Batch(cmd, m.pressEarly())
 	check := m.checkJob()
 	m.page().scrollTo(m.listRows())
-	return m, tea.Batch(cmd, check, m.readMembers(), m.animate())
+	return m, tea.Batch(cmd, check, m.page().findMore(m.listRows()), m.readMembers(), m.readDetail(), m.animate())
 }
 
 // loaded stores an answer of the backend, if it is not from before a reload
@@ -165,7 +227,12 @@ func (m *model) loaded(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return m.notify(noticeError, fmt.Sprintf("Could not load the %ss: %s", p.rowNoun(), msg.err))
 		}
-		p.setRows(msg.rows)
+		p.more, p.searching = msg.more, p.list.remote() && msg.text != p.search
+		if msg.next {
+			p.addRows(msg.rows)
+		} else {
+			p.setRows(msg.rows)
+		}
 	case groupsMsg:
 		p := m.pages[msg.list]
 		if msg.gen != p.gen {
@@ -212,7 +279,7 @@ func (m *model) readMembers() tea.Cmd {
 	if j := m.current(); j != nil && j.state == jobChecking && !m.pages[j.list].loading {
 		cmds = append(cmds, m.pages[j.list].read(j.changedMembers()))
 	}
-	if p := m.page(); !p.loading {
+	if p := m.page(); !p.loading && !p.list.remote() {
 		if m.focus == onPanel {
 			cmds = append(cmds, p.read(m.targets))
 		}
@@ -228,7 +295,13 @@ func (m *model) readMembers() tea.Cmd {
 // working is true while something moves on the screen
 func (m *model) working() bool {
 	p := m.page()
-	return p.loading || (p.only != nil && p.onlyIDs == nil) || len(p.reading) > 0 || m.current() != nil
+	if m.focus == onPage {
+		if d := m.details[m.open.key]; d != nil && d.loading {
+			return true
+		}
+	}
+	following := slices.ContainsFunc(m.jobs, func(j *job) bool { return j.unfinished() > 0 && !m.now().After(j.followUntil) })
+	return p.loading || p.searching || p.waiting() || len(p.reading) > 0 || m.current() != nil || m.preparing != "" || following
 }
 
 func (m *model) animate() tea.Cmd {
@@ -258,6 +331,9 @@ func (m *model) key(key, text string) tea.Cmd {
 	if m.quitting {
 		return nil
 	}
+	if m.preparing != "" {
+		return nil // a dialog or the editor opens in a moment
+	}
 	switch m.popup {
 	case pickPopup:
 		return m.pickKey(key, text)
@@ -265,32 +341,72 @@ func (m *model) key(key, text string) tea.Cmd {
 		return m.confirmKey(key)
 	case changesPopup:
 		return m.changesKey(key)
-	case helpPopup:
+	case draftPopup:
+		return m.draftKey(key)
+	case operationPopup:
+		return m.operationKey(key)
+	case shellPopup:
+		return m.shellKey(key, text)
+	case resultPopup:
+		return m.resultKey(key)
+	case helpPopup, itemPopup:
 		if !m.scrollKey(key) {
 			m.popup = noPopup
 		}
 		return nil
+	}
+	if m.focus == onList && m.page().stale() {
+		switch key {
+		case "esc", "/", "q", "?", "1", "2", "3", "4", "5":
+			m.early = nil
+		default:
+			// otherwise the key would be for a row of the last search
+			m.early = append(m.early, [2]string{key, text})
+			return nil
+		}
 	}
 	switch m.focus {
 	case onPanel:
 		return m.panelKey(key, text)
 	case onSearch:
 		return m.searchKey(key, text)
+	case onPage:
+		return m.pageKey(key)
 	}
 	return m.listKey(key)
 }
 
+// pressEarly does the keys which had to wait
+func (m *model) pressEarly() tea.Cmd {
+	if len(m.early) == 0 || m.page().stale() {
+		return nil
+	}
+	keys := m.early
+	m.early = nil
+	if m.page().loadErr != nil || len(m.page().shown) == 0 {
+		return nil
+	}
+	var cmds []tea.Cmd
+	for _, key := range keys {
+		cmds = append(cmds, m.key(key[0], key[1]))
+	}
+	return tea.Batch(cmds...)
+}
+
 // paste is never read as keys
-func (m *model) paste(text string) {
+func (m *model) paste(text string) tea.Cmd {
 	switch {
+	case m.popup == shellPopup:
+		m.shell += text
 	case m.popup == pickPopup:
 		m.pick = groupList{filter: m.pick.filter + text}
 	case m.popup != noPopup:
 	case m.focus == onPanel:
 		m.groups = groupList{filter: m.groups.filter + text}
 	case m.focus == onSearch:
-		m.page().setSearch(m.page().search + text)
+		return m.page().setSearch(m.page().search + text)
 	}
+	return nil
 }
 
 // quit waits for the command which runs, as it can't be taken back. The second time it leaves
@@ -319,9 +435,13 @@ func (m *model) searchKey(key, text string) tea.Cmd {
 	p := m.page()
 	if key == "enter" || key == "tab" || key == "esc" {
 		m.focus = onList
+		if key != "esc" && p.searching {
+			p.typed++ // no need to wait for more text
+			return p.load()
+		}
 	}
-	if value, ok := edit(p.search, key, text); ok {
-		p.setSearch(value)
+	if value, ok := editText(p.search, key, text); ok {
+		return p.setSearch(value)
 	}
 	return nil
 }
@@ -344,15 +464,15 @@ func (m *model) listKey(key string) tea.Cmd {
 	case "esc":
 		switch {
 		case p.search != "":
-			p.setSearch("")
+			return p.setSearch("")
 		case p.only != nil:
 			return p.showOnly(nil)
 		default:
-			p.marked = map[string]bool{}
+			p.marked = map[string]Row{}
 		}
 	case "space":
 		if p.cursor < len(p.shown) {
-			p.toggleMark(p.shown[p.cursor].ID)
+			p.toggleMark(p.shown[p.cursor])
 			p.move(1)
 		}
 	case "a":
@@ -366,26 +486,66 @@ func (m *model) listKey(key string) tea.Cmd {
 	case "r":
 		p.member = map[string][]string{}
 		return p.load()
-	case "1", "2", "3":
+	case "1", "2", "3", "4", "5":
 		return m.show(list(key[0] - '1'))
+	case "v":
+		if rows := p.selection(); len(rows) == 1 {
+			m.openRow(p.list, rows[0], jsonSection)
+		} else if len(rows) > 1 {
+			return m.notify(noticeInfo, "The JSON is shown for one at a time")
+		}
+	case "s", "o":
+		if p.list != devicesList {
+			return m.notify(noticeInfo, "Operations are only for devices")
+		}
+		return m.startOperation(p.selection(), key == "s")
 	case "f":
+		if p.list == devicesList {
+			return tea.Batch(m.show(deviceGroupsList), m.notify(noticeInfo, "Enter shows the devices of a group"))
+		}
+		if p.list == deviceGroupsList {
+			return nil
+		}
 		if len(p.groups) == 0 {
 			return m.notify(noticeError, fmt.Sprintf("The %ss are not loaded. Press r to reload", p.groupNoun()))
 		}
 		m.popup, m.pick = pickPopup, groupList{}
 	case "g", "enter", "tab", "right":
+		if p.list.remote() {
+			return m.enterRow(key)
+		}
 		return m.openPanel()
 	case "e", "d":
+		if key == "e" && (p.list.remote() || p.list == tenantsList) {
+			return m.startEdit(p.list, p.selection())
+		}
 		return m.setEnabled(key == "e")
 	}
 	return nil
+}
+
+// enterRow opens the page of a device, or the devices of a group
+func (m *model) enterRow(key string) tea.Cmd {
+	p := m.page()
+	if key == "g" || p.cursor >= len(p.shown) {
+		return nil
+	}
+	row := p.shown[p.cursor]
+	if p.list == devicesList {
+		m.openRow(p.list, row, overviewSection)
+		return nil
+	}
+	devices := m.pages[devicesList]
+	m.list = devicesList
+	devices.search, devices.searching = "", false
+	return devices.showOnly(&Group{ID: row.ID, Name: row.Title})
 }
 
 func (m *model) show(l list) tea.Cmd {
 	if !m.leavePanel() {
 		return m.notify(noticeInfo, "First apply the changes with enter, or discard them with escape")
 	}
-	m.list, m.focus = l, onList
+	m.list, m.focus, m.open = l, onList, nil
 	if p := m.page(); !p.loaded && !p.loading {
 		return p.load()
 	}
@@ -404,7 +564,7 @@ func (m *model) setEnabled(on bool) tea.Cmd {
 	p := m.page()
 	rows := p.selection()
 	switch {
-	case m.list == tenantsList:
+	case m.list == tenantsList || m.list.remote():
 		return m.notify(noticeInfo, "Only users can be enabled and disabled here")
 	case !m.session.canUpdate():
 		return m.readOnly()
@@ -605,10 +765,14 @@ func (m *model) accept() tea.Cmd {
 	if m.retries != nil {
 		m.retries.retried = true
 	}
-	m.popup, m.focus, m.notice = noPopup, onList, ""
+	m.popup, m.notice = noPopup, ""
+	if m.focus != onPage {
+		m.focus = onList
+	}
 	m.want = nil
-	if j.undoes == nil && m.retries == nil {
-		m.pages[j.list].marked = map[string]bool{}
+	// after an operation, the next one is often for the same devices
+	if j.undoes == nil && m.retries == nil && j.commands[0].Kind != sendOperation {
+		m.pages[j.list].marked = map[string]Row{}
 	}
 	return m.apply(j)
 }
@@ -662,8 +826,12 @@ func (m *model) wheel(button tea.MouseButton) {
 	switch {
 	case m.popup == pickPopup:
 		m.pick.key(key, "", len(m.pick.match(m.page().groups)))
+	case m.popup == operationPopup:
+		m.operationKey(key)
 	case m.popup != noPopup:
 		m.scrollKey(key)
+	case m.focus == onPage:
+		m.scrollPage(by)
 	case m.focus == onPanel:
 		m.groups.key(key, "", len(m.panelGroups()))
 	default:
@@ -674,7 +842,7 @@ func (m *model) wheel(button tea.MouseButton) {
 // ownUserWarning is shown if the user of the session could lose access
 func (m *model) ownUserWarning(commands []Command) string {
 	for _, cmd := range commands {
-		if cmd.Kind != disableUser && !cmd.removes() {
+		if _, enabled := find(cmd.Body, "enabled"); cmd.Kind != disableUser && !cmd.removes() && !enabled {
 			continue
 		}
 		for _, row := range cmd.Rows {

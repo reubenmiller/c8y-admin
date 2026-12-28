@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -317,7 +318,7 @@ func TestE2EDeviceUsers(t *testing.T) {
 	term := openAdmin(t, "", "admin")
 	term.wait("alex.archer")
 	term.send("2")
-	term.wait("Devices 12", "device_pump-001")
+	term.wait("Device users 12", "device_pump-001")
 	term.send("d")
 	term.wait("Disable 1 user")
 	term.send("y")
@@ -354,7 +355,7 @@ func TestE2ETenants(t *testing.T) {
 	parallel(t)
 	term := openAdmin(t, "", "admin")
 	term.wait("alex.archer")
-	term.send("3")
+	term.send("5")
 	t.Logf("tenants: %v", term.wait("Tenants 25", "Acme Works"))
 	term.waitGone("···")
 	term.snap("9-tenants")
@@ -405,7 +406,7 @@ func TestE2EMouse(t *testing.T) {
 	parallel(t)
 	term := openAdmin(t, "", "admin")
 	term.wait("alex.archer")
-	term.click("Devices")
+	term.click("Device users")
 	term.wait("device_pump-002")
 	term.click("● device_pump-002")
 	term.wait("─ device_pump-002 ", "· operators")
@@ -461,4 +462,162 @@ func TestE2EForcedConfirmation(t *testing.T) {
 	if !enabled(t, "bo.hunter") {
 		t.Error("the user was changed")
 	}
+}
+
+func deviceID(t *testing.T, name string) string {
+	t.Helper()
+	id := strings.TrimSpace(c8y(t, "devices", "list", "--query", fmt.Sprintf("name eq '%s'", name), "--select", "id", "-o", "csv"))
+	if id == "" {
+		t.Fatalf("no device %s", name)
+	}
+	return id
+}
+
+func deviceDoc(t *testing.T, id string) string {
+	t.Helper()
+	return c8y(t, "inventory", "get", "--id", id, "-o", "json")
+}
+
+func TestE2EDevices(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin")
+	term.wait("alex.archer")
+	term.send("3")
+	t.Logf("first page of the devices: %v", term.wait("Devices 100+", "● Chiller 005", "ID  "))
+	term.wait("Groups      Porto")
+	term.snap("20-devices")
+	term.send("\x1b[F") // end
+	t.Logf("second page: %v", term.wait("Devices 200+"))
+	term.send("/valve 002")
+	t.Logf("search: %v", term.wait("─ Valve 002", "SN-48007"))
+	term.waitGone("Chiller")
+	term.esc()
+	term.send("4")
+	term.wait("Device groups 5", "Berlin", "Turin")
+	term.snap("21-groups")
+	term.send("\r")
+	term.wait("group Berlin ✕", "Devices 50", "Pump 001")
+	term.send("/pump 001\r")
+	term.wait("Devices 1 ", "─ Pump 001")
+	term.send("\r")
+	term.wait("Overview", "Alarms", "SN-48000", "Berlin")
+	term.send("4")
+	term.wait(`"c8y_Firmware": {`)
+	term.snap("22-json")
+	term.send("q")
+	term.waitExit()
+}
+
+func TestE2EShellCommand(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin")
+	term.wait("alex.archer")
+	term.send("3")
+	term.wait("Chiller 005")
+	term.send("/pump 04\r")
+	term.wait("Pump 041", "Pump 046")
+	term.waitGone("Chiller")
+	term.send("  s")
+	term.wait("Shell command on 2 devices")
+	term.send("uname -a")
+	term.snap("23-shell")
+	term.send("\r")
+	term.wait("Run this shell command on 2 devices?", "$ uname -a")
+	term.send("y")
+	term.wait("Waiting for the result")
+	t.Logf("result: %v", term.wait("Linux Pump 041", "Linux Pump 046", "✓ Pump 041  successful"))
+	term.snap("24-result")
+	term.send("s")
+	term.wait("Shell command on 2 devices")
+	term.send("ps\ry")
+	term.wait("/usr/bin/worker --id 3")
+	term.esc()
+	term.send(" s")
+	term.wait("Shell command on Pump 041") // the second mark was removed again
+	term.esc()                             // the dialog, then the search, then the mark
+	term.esc()
+	term.esc()
+	term.waitGone("selected")
+	term.send("/pump 041\r\r") // the second enter comes before the result
+	term.wait("Overview", "Last operations", "$ ps", "$ uname -a")
+	term.snap("25-page")
+	term.send("o\x1b[B\r")
+	term.wait(`Send "Restart" to Pump 041?`)
+	term.snap("26-restart")
+	term.send("y")
+	term.wait("Waiting for the result")
+	term.esc()
+	term.send("3")
+	term.wait("Restart device", "executing")
+	t.Logf("restart: %v", term.wait("✓ Restart: successful on 1 device"))
+	term.snap("27-operations")
+	term.send("s")
+	term.send("nope\ry")
+	term.wait("✕ Pump 041  failed", "nope: not found")
+	term.send("q")
+	term.send("q")
+	term.waitExit()
+	operations := c8y(t, "operations", "list", "--device", deviceID(t, "Pump 041"), "--select", "status,c8y_Command.text,description", "-o", "csv")
+	if got := strings.Count(operations, "\n"); got != 4 {
+		t.Errorf("%d operations:\n%s", got, operations)
+	}
+}
+
+func TestE2EEditJSON(t *testing.T) {
+	parallel(t)
+	// the "editor" reads a key from the terminal, so it must have the terminal for itself
+	script := t.TempDir() + "/edit.sh"
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+echo "EDITOR IS OPEN"
+read -r answer
+sed 's/"interval": 30/"interval": 12345678901234567/; s/"Gateway 124"/"Gateway '"$answer"'"/; s/ 8.25/ 9.50/' "$1" > "$1.new" && mv "$1.new" "$1"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id := deviceID(t, "Gateway 124")
+	term := openAdmin(t, "EDITOR="+script, "admin")
+	term.wait("alex.archer")
+	term.send("3")
+	term.wait("Chiller 005")
+	term.send("/gateway 124\r")
+	term.wait("─ Gateway 124")
+	term.waitGone("Chiller")
+	term.send("e")
+	term.wait("EDITOR IS OPEN")
+	term.send("X\r")
+	term.wait("Change the JSON of Gateway 124?", `+ "name": "Gateway X"`, `+   "interval": 12345678901234567`)
+	term.snap("28-edit")
+	if doc := deviceDoc(t, id); strings.Contains(doc, "Gateway X") {
+		t.Error("the device was changed without the confirmation")
+	}
+	term.send("y")
+	term.wait("✓ Changed the JSON of Gateway 124")
+	doc := deviceDoc(t, id)
+	for _, want := range []string{"Gateway X", "12345678901234567", `"tags"`, `"responseInterval"`} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("%s is missing: %s", want, doc)
+		}
+	}
+	term.send("u")
+	term.wait("Undo: change the JSON", `+ "name": "Gateway 124"`)
+	term.send("y")
+	term.waitGone("Undo:")
+	term.wait("✓ Changed the JSON")
+	if doc := deviceDoc(t, id); !strings.Contains(doc, "Gateway 124") || strings.Contains(doc, "12345678901234567") {
+		t.Error(doc)
+	}
+	term.send("q")
+	term.waitExit()
+	if left := leftFiles(t); len(left) > 0 {
+		t.Errorf("temporary files are left: %v", left)
+	}
+}
+
+func leftFiles(t *testing.T) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(os.TempDir(), "c8y-admin-*", "edit.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
 }

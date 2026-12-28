@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -15,6 +16,9 @@ func (m *model) drawPopup(lines []string) []string {
 	wide := max(12, min(m.width-4, 68))
 	if m.showCommands && m.popup != pickPopup && m.popup != helpPopup {
 		wide = max(12, min(m.width-4, 116))
+	}
+	if m.popup == resultPopup || m.popup == itemPopup || (m.popup == confirmPopup && len(m.proposed.commands[0].Preview) > 0) {
+		wide = max(wide, min(m.width-4, 100))
 	}
 	f := frame{color: t.accent}
 	var body, foot []string
@@ -47,6 +51,31 @@ func (m *model) drawPopup(lines []string) []string {
 	case helpPopup:
 		f.title = bold.Render("Keys")
 		body = m.helpLines()
+	case draftPopup:
+		f.title = bold.Render("This text can't be used")
+		body = m.draftLines(wide - 2)
+	case operationPopup:
+		f.title = bold.Render("Send an operation to " + m.targetName(m.opTargets))
+		body = m.operationLines(wide - 2)
+		click = func(i int) tea.Cmd {
+			if i >= len(operationKinds) {
+				return nil
+			}
+			m.opCursor = i
+			return m.operationKey("enter")
+		}
+	case shellPopup:
+		f.title = bold.Render("Shell command on " + m.targetName(m.opTargets))
+		body = m.shellLines(wide - 2)
+	case resultPopup:
+		f.title = bold.Render(m.result.commands[0].Label)
+		body = m.sentLines(m.result, wide-2)
+		if m.showCommands {
+			body = append(m.commandLines(m.result.commands[0], wide-2), append([]string{""}, body...)...)
+		}
+	case itemPopup:
+		f.title = bold.Render(m.item.Title)
+		body = m.itemLines(wide - 2)
 	}
 
 	head := []string{""}
@@ -56,6 +85,9 @@ func (m *model) drawPopup(lines []string) []string {
 			filter += fg(t.subtle).Render("type to filter")
 		}
 		head = []string{filter, ""}
+	}
+	if m.popup == shellPopup {
+		head = []string{"", m.shellInput(wide - 2), ""}
 	}
 	if len(foot) == 0 {
 		foot = []string{""}
@@ -103,6 +135,9 @@ func (m *model) pickLine(g Group, cursor bool, width int) string {
 // question is the title of the confirmation
 func (m *model) question() string {
 	j := m.proposed
+	if j.commands[0].Kind == sendOperation {
+		return m.operationQuestion(j.commands[0])
+	}
 	text := fmt.Sprintf("Make these %d changes?", len(j.commands))
 	if len(j.commands) == 1 {
 		text = j.commands[0].Sentence() + "?"
@@ -116,9 +151,53 @@ func (m *model) question() string {
 	return text
 }
 
+func (m *model) operationQuestion(cmd Command) string {
+	text := fmt.Sprintf("Send %q to %s?", cmd.Label, m.targetName(cmd.Rows))
+	if strings.HasPrefix(cmd.Label, "$ ") {
+		text = fmt.Sprintf("Run this shell command on %s?", m.targetName(cmd.Rows))
+	}
+	if m.session.Dry {
+		text += " (dry run)"
+	}
+	return text
+}
+
+// confirmDetails is the dialog for a change of JSON or an operation
+func (m *model) confirmDetails(cmd Command, width int) []string {
+	var lines []string
+	if len(cmd.Preview) > 0 {
+		lines = m.previewLines(cmd.Preview, width)
+	} else {
+		for _, line := range cut(cmd.Label, max(6, width-6)) {
+			lines = append(lines, "    "+bold.Render(line))
+		}
+	}
+	if cmd.Kind == sendOperation {
+		if len(cmd.Rows) > 1 {
+			lines = append(lines, "")
+			for _, line := range wrap(titles(cmd.Rows), max(6, width-6)) {
+				lines = append(lines, "    "+line)
+			}
+		}
+		lines = append(lines, m.warnings(m.operationWarnings(cmd.Rows, operationFragment(object(cmd.Body))), width)...)
+	}
+	if n := len(m.proposed.conflicts); n > 0 {
+		names := strings.Join(m.proposed.conflicts, ", ")
+		lines = append(lines, m.warnings([]string{"Changed by somebody else in the meantime: " + names + ". This overwrites it."}, width)...)
+	}
+	if m.showCommands {
+		lines = append(append(lines, ""), m.commandLines(cmd, width)...)
+	}
+	return lines
+}
+
 func (m *model) confirmLines(width int) []string {
 	t, j := m.theme, m.proposed
 	var lines []string
+	if kind := j.commands[0].Kind; kind == editDoc || kind == sendOperation {
+		return append(m.confirmDetails(j.commands[0], width), m.warnings(slices.DeleteFunc(
+			[]string{m.ownUserWarning(j.commands)}, func(s string) bool { return s == "" }), width)...)
+	}
 	for i, cmd := range j.commands {
 		if i > 0 {
 			lines = append(lines, "")
@@ -198,7 +277,9 @@ func (m *model) changesLines(width int) []string {
 				icon, note = fg(t.bad).Bold(true).Render(symNo), "not started"
 			case n >= len(j.errs):
 				icon, note = fg(t.subtle).Render("·"), "next"
-			case len(failed) > 0 || j.errs[n] != nil || len(j.problems) > 0:
+			case j.unfinished() > 0 && j.finished() && !m.now().After(j.followUntil):
+				icon, note = m.spinner(), "waiting for the result"
+			case slices.ContainsFunc(j.sent, func(s sent) bool { return s.item.Status == "FAILED" }), len(failed) > 0 || j.errs[n] != nil || len(j.problems) > 0:
 				icon = fg(t.bad).Bold(true).Render(symNo)
 			default:
 				icon = fg(t.good).Render(symYes)
@@ -215,7 +296,11 @@ func (m *model) changesLines(width int) []string {
 			}
 			lines = append(lines, line)
 			if len(failed) > 0 && n < len(j.errs) {
-				add("    ", lipgloss.NewStyle(), "Not changed: "+titles(failed))
+				what := "Not changed: "
+				if cmd.Kind == sendOperation {
+					what = "Not sent: "
+				}
+				add("    ", lipgloss.NewStyle(), what+titles(failed))
 			}
 			if n < len(j.errs) && j.errs[n] != nil {
 				for text := range strings.SplitSeq(j.errs[n].Error(), "\n") {
@@ -224,6 +309,11 @@ func (m *model) changesLines(width int) []string {
 			}
 			if m.showCommands {
 				lines = append(lines, m.commandLines(cmd, width)...)
+			}
+		}
+		if len(j.sent) > 0 {
+			for _, line := range m.sentLines(j, width-2) {
+				lines = append(lines, "  "+line)
 			}
 		}
 		for _, text := range j.problems {
@@ -238,19 +328,25 @@ func (m *model) helpLines() []string {
 	var lines []string
 	for _, line := range [][2]string{
 		{"", "Lists"},
-		{"1 2 3", "users, device users, tenants"},
-		{"/", "search in names, emails and states"},
+		{"1 to 5", "users, device users, devices, groups, tenants"},
+		{"/", "search"},
 		{"f", "only one group or application"},
+		{"v", "JSON of the row"},
 		{"space  a", "select a row, all shown rows"},
 		{"esc", "clear the search, the group, the selection"},
 		{"r", "reload"},
 		{"", "Changes"},
 		{"g  enter", "edit groups or applications"},
 		{"e  d", "enable, disable users"},
+		{"e", "edit the JSON in your editor (not in user lists)"},
 		{"u", "undo the last change"},
 		{"c", "changes, errors and commands"},
+		{"", "Devices"},
+		{"enter", "page of the device, devices of the group"},
+		{"s", "send a shell command"},
+		{"o", "send a restart or your own operation"},
 		{"", "Symbols"},
-		{symOn + "  " + symOff, "enabled, disabled"},
+		{symOn + "  " + symOff, "enabled or available, or not"},
 		{symYes + "  " + symSome, "all or some of the selected rows have it"},
 		{symAdd + "  " + symRemove, "will be added, removed"},
 	} {

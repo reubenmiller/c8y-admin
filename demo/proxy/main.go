@@ -3,7 +3,9 @@
 //	proxy <target url> <delay>
 //
 // It waits before each request, as the answers of the fake server are much faster than the ones
-// of a tenant. It also stores which tenant has which application, as the fake server does not.
+// of a tenant. It also stores which tenant has which application, as the fake server does not,
+// and simulates the devices: see agent.go and
+// search.go.
 package main
 
 import (
@@ -42,12 +44,14 @@ func main() {
 	self := "http://" + listener.Addr().String()
 	fmt.Printf("PROXY=%s\n", self)
 
+	go (&agent{target: target.String(), names: map[string]string{}, client: http.Client{Timeout: 10 * time.Second}}).run()
 	subs := &subscriptions{target: target.String(), self: self, apps: map[string][]app{}}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /tenant/tenants/{tenant}/applications", subs.list)
 	mux.HandleFunc("POST /tenant/tenants/{tenant}/applications", subs.add)
 	mux.HandleFunc("DELETE /tenant/tenants/{tenant}/applications/{app}", subs.remove)
+	mux.Handle("GET /inventory/managedObjects", search(proxy))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// c8y sends users as links, and the fake server only knows links with its own address
 		body, err := io.ReadAll(r.Body)

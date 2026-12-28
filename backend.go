@@ -34,17 +34,26 @@ type list int
 
 const (
 	usersList list = iota
+	deviceUsersList
 	devicesList
+	deviceGroupsList
 	tenantsList
 )
 
-// Row is a user or a tenant
+// remote is true if the server searches, as there can be too many rows to load all of them
+func (l list) remote() bool { return l == devicesList || l == deviceGroupsList }
+
+// Row is one line of a list
 type Row struct {
 	ID    string
-	Title string // user name or tenant id
-	Name  string // first and last name, or company
-	Extra string // email or domain, only used by the filter
-	On    bool   // enabled or active
+	Title string // user name, tenant id or name of the device
+	Name  string // first and last name, company or type
+	Extra string // email, domain or serial number
+	On    bool   // enabled, active or available
+	// only devices and device groups
+	State  string // the availability. Empty if it is not known
+	Alarms [4]int // number of active alarms, in the order of severities
+	Doc    []byte // the JSON
 }
 
 // Group is what rows can be in: a user group (a global role in the web UI) for users, and a
@@ -72,8 +81,15 @@ type Backend interface {
 	GroupsOf(l list, row string) ([]string, error)
 	// RowsIn returns the ids of the rows in one group
 	RowsIn(l list, group string) ([]string, error)
-	// Run runs one c8y command with stdin. The error has the messages of c8y
-	Run(args []string, stdin string) error
+	// Find returns one page of devices or device groups, and if there can be more
+	Find(q Query) ([]Row, bool, error)
+	// Doc returns the JSON of one row
+	Doc(l list, id string) ([]byte, error)
+	Activity(device string) (Activity, error)
+	Operations(ids []string) ([]Item, error)
+	// Run runs one c8y command with stdin, and returns its output. The error has the messages
+	// of c8y. There can be an output and an error, if a part of the command failed
+	Run(args []string, stdin string) (string, error)
 }
 
 type tenantBackend struct {
@@ -125,7 +141,7 @@ func (b *tenantBackend) Rows(l list) ([]Row, error) {
 		})
 	} else {
 		rows, err = collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.User] {
-			return b.client.Users.ListAll(ctx, users.ListOptions{OnlyDevices: l == devicesList, PaginationOptions: allPages})
+			return b.client.Users.ListAll(ctx, users.ListOptions{OnlyDevices: l == deviceUsersList, PaginationOptions: allPages})
 		}, func(u jsonmodels.User) (Row, bool) {
 			return Row{
 				ID:    u.ID(),
@@ -133,7 +149,7 @@ func (b *tenantBackend) Rows(l list) ([]Row, error) {
 				Name:  clean(strings.TrimSpace(u.FirstName() + " " + u.LastName())),
 				Extra: clean(u.Email()),
 				On:    u.Enabled(),
-			}, strings.HasPrefix(u.Username(), devicePrefix) == (l == devicesList)
+			}, strings.HasPrefix(u.Username(), devicePrefix) == (l == deviceUsersList)
 		})
 	}
 	slices.SortFunc(rows, func(a, b Row) int {
@@ -217,23 +233,23 @@ func (b *tenantBackend) RowsIn(l list, group string) ([]string, error) {
 
 // Run does not use extsdk.Exec: a prompt of c8y opens the terminal by itself, which would
 // break the screen. So the command runs without a terminal, and c8y fails instead of asking
-func (b *tenantBackend) Run(args []string, stdin string) error {
+func (b *tenantBackend) Run(args []string, stdin string) (string, error) {
 	if b.ext.Bin == "" {
-		return extsdk.ErrNoC8yBin
+		return "", extsdk.ErrNoC8yBin
 	}
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(b.ext.Bin, args...)
 	cmd.Env = b.ext.Environ()
 	if stdin != "" {
 		// not an empty reader: c8y reads a pipe without lines as "nothing to do"
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	cmd.Stderr = &stderr
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	detachTerminal(cmd)
 	if err := cmd.Run(); err != nil {
-		return &commandError{messages: errorMessages(stderr.String()), err: err}
+		return stdout.String(), &commandError{messages: errorMessages(stderr.String()), err: err}
 	}
-	return nil
+	return stdout.String(), nil
 }
 
 type commandError struct {

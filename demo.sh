@@ -2,10 +2,11 @@
 # Try the admin screen with sample data. No tenant is needed, and your own sessions, settings
 # and extensions are not read or changed.
 #
-#   extensions/c8y-admin/demo.sh [--mode dev|qual|prod] [--users 200] [--delay 100ms]
+#   extensions/c8y-admin/demo.sh [--mode dev|qual|prod] [--users 200] [--devices 250] [--delay 100ms]
 #
 #   --mode   session mode: dev allows everything, qual no removing, prod is read-only
 #   --users  number of users to create
+#   --devices number of devices to create. They are simulated: no command runs on your computer
 #   --delay  extra time for each request, to feel like a tenant. 0 turns it off
 #
 # It builds c8y and the fake server of this checkout, and installs the extension in a
@@ -14,11 +15,13 @@ set -euo pipefail
 
 MODE=dev
 USERS=200
+DEVICES=250
 DELAY=100ms
 while [ $# -gt 0 ]; do
     case "$1" in
         --mode) MODE="${2:?}"; shift 2 ;;
         --users) USERS="${2:?}"; shift 2 ;;
+        --devices) DEVICES="${2:?}"; shift 2 ;;
         --delay) DELAY="${2:?}"; shift 2 ;;
         -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
@@ -65,7 +68,7 @@ wait_for() {
 
 "$WORK/bin/c8y-fakeserver" --addr 127.0.0.1:0 >"$WORK/server.log" 2>&1 </dev/null & PIDS+=($!)
 DIRECT="$(wait_for C8Y_HOST "$WORK/server.log")"
-"$WORK/bin/proxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
+AGENT_USER=t12345/admin AGENT_PASSWORD=admin-pass "$WORK/bin/proxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
 SLOW="$(wait_for PROXY "$WORK/proxy.log")"
 
 export HOME="$WORK/home" C8Y_SESSION_HOME="$WORK/home/sessions" PATH="$WORK/bin:$PATH"
@@ -74,7 +77,7 @@ export C8Y_SETTINGS_EXTENSIONS_SYSTEMDIRS="$WORK/home/extensions-system"
 export C8Y_TENANT=t12345 C8Y_USER=admin C8Y_USERNAME=admin C8Y_PASSWORD=admin-pass
 mkdir -p "$C8Y_SESSION_HOME" "$C8Y_SETTINGS_EXTENSIONS_DATADIR" "$C8Y_SETTINGS_EXTENSIONS_SYSTEMDIRS"
 
-echo "Creating $USERS users and 24 tenants"
+echo "Creating $USERS users, $DEVICES devices and 24 tenants"
 awk -v n="$USERS" 'BEGIN {
     split("Alex Bo Casey Dana Eli Finn Gray Harper Indy Jules Kai Lee Max Noa Ona Pat Quinn Robin Sam Toni", first, " ")
     split("Archer Baker Carter Dyer Ellis Fisher Gardner Hunter Ives Jensen Kim Lopez Mason Novak Olsen Porter Reyes Silva Tanaka Weaver", last, " ")
@@ -95,6 +98,29 @@ awk 'BEGIN {
         print "t" 20001 + i "," tolower(c) i ".example.com," c (i < 12 ? " Works" : " Energy") "," (i % 9 == 4 ? "SUSPENDED" : "ACTIVE") ",admin,admin@example.com"
     }
 }' >"$WORK/tenants.csv"
+awk -v n="$DEVICES" 'BEGIN {
+    split("Pump Valve Meter Gateway Chiller", kind, " "); split("Berlin Oslo Porto Turin Lyon", site, " ")
+    print "name,type,serial,model,online,critical,major,warning,group"
+    for (i = 0; i < n; i++) {
+        k = kind[i % 5 + 1]
+        printf "%s %03d,demo_%s,SN-%05d,%s-X%d,%s,%d,%d,%d,%s\n", k, i + 1, k, 48000 + i * 7, toupper(substr(k, 1, 2)), i % 3 + 1,
+            (i % 8 == 6 ? "false" : "true"), (i % 11 == 3), (i % 7 == 2 ? 2 : 0), (i % 5 == 1), site[int(i / 2) % 5 + 1]
+    }
+}' >"$WORK/devices.csv"
+cat >"$WORK/device.jsonnet" <<'JSONNET'
+local row = input.value;
+{
+    name: row.name, type: row.type, c8y_IsDevice: {}, com_cumulocity_model_Agent: {},
+    c8y_Hardware: { serialNumber: row.serial, model: row.model, revision: '1.2' },
+    c8y_Firmware: { name: 'demo-os', version: '4.2.1' },
+    c8y_Agent: { name: 'demo-agent', version: '1.0.0' },
+    c8y_SupportedOperations: ['c8y_Restart'] + (if row.type == 'demo_Meter' then [] else ['c8y_Command']),
+    c8y_RequiredAvailability: { responseInterval: 60 },
+    c8y_Availability: { status: if std.toString(row.online) == 'true' then 'AVAILABLE' else 'UNAVAILABLE', lastMessage: _.Now('-3min') },
+    c8y_ActiveAlarmsStatus: { critical: row.critical, major: row.major, warning: row.warning },
+    demo_Settings: { interval: 30, unit: 'bar', limits: { low: 1.5, high: 8.25 }, tags: ['line 1', 'indoor'] },
+}
+JSONNET
 # In the background, as bash ignores errors in a block with "||"
 (
     trap - EXIT INT TERM
@@ -115,6 +141,24 @@ awk 'BEGIN {
     echo admin | c8y userreferences addUserToGroup --group admins --force
     c8y util repeatcsv "$WORK/tenants.csv" | c8y tenants create --template "input.value" --force --workers 10
     c8y extensions install "$WORK/ext"
+    c8y util repeatcsv "$WORK/devices.csv" | c8y devices create --template "$WORK/device.jsonnet" --force --workers 10 >/dev/null
+    # name,id of each device
+    c8y devices list --includeAll --select name,id -o csv | sort >"$WORK/ids.csv"
+    awk -F, 'NR > 1 { print $1 "," $6 "," $7 "," $8 "," $9 }' "$WORK/devices.csv" | sort | join -t, - "$WORK/ids.csv" >"$WORK/joined.csv"
+    for site in Berlin Oslo Porto Turin Lyon; do
+        group="$(c8y devicegroups create --name "$site" --force --select id -o csv </dev/null)"
+        awk -F, -v s="$site" '$5 == s { print $6 }' "$WORK/joined.csv" |
+            c8y devicegroups children assign --id "$group" --childType asset --force --workers 10 >/dev/null
+    done
+    # alarms <column> <severity> <text>
+    alarms() {
+        awk -F, -v c="$1" '{ for (i = 0; i < $c; i++) print $6 "," i }' "$WORK/joined.csv" | while IFS=, read -r id n; do
+            printf '{"id":"%s","n":%d}\n' "$id" "$n"
+        done | c8y alarms create --device - --severity "$2" --text "$3" --template "{type: 'demo_$2_' + input.value.n}" --force --workers 10 >/dev/null
+    }
+    alarms 2 CRITICAL "Pressure is above the limit"
+    alarms 3 MAJOR "Temperature sensor does not answer"
+    alarms 4 WARNING "Filter should be replaced soon"
 
     # The proxy stores the applications of the tenants
     export C8Y_HOST="$SLOW"

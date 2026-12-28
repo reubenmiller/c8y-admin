@@ -3,13 +3,16 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/tidwall/gjson"
 )
 
 // fakeBackend is a tenant in memory, which understands the commands of plan.go
@@ -24,10 +27,53 @@ type fakeBackend struct {
 	readErr error
 	onlyErr error
 	apps    []Group
+
+	docs       map[string]string // JSON of devices, groups and users
+	finds      []Query
+	activity   Activity
+	operations map[string]string // JSON by id
+	noFind     error
+}
+
+func (b *fakeBackend) Find(q Query) ([]Row, bool, error) {
+	b.finds = append(b.finds, q)
+	if b.noFind != nil {
+		return nil, false, b.noFind
+	}
+	var rows []Row
+	for _, id := range slices.Sorted(maps.Keys(b.docs)) {
+		doc := []byte(b.docs[id])
+		if gjson.GetBytes(doc, "c8y_IsDeviceGroup").Exists() != (q.List == deviceGroupsList) || gjson.GetBytes(doc, "userName").Exists() {
+			continue
+		}
+		row := inventoryRow(q.List, doc)
+		if !strings.Contains(strings.ToLower(row.Title), strings.ToLower(q.Text)) || (q.In != "" && gjson.GetBytes(doc, "in").String() != q.In) {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	from := min(len(rows), (q.Page-1)*q.Size)
+	to := min(len(rows), from+q.Size)
+	return rows[from:to], to < len(rows), nil
+}
+func (b *fakeBackend) Doc(_ list, id string) ([]byte, error) {
+	if doc, ok := b.docs[id]; ok {
+		return []byte(doc), nil
+	}
+	return nil, errors.New("not found")
+}
+func (b *fakeBackend) Activity(string) (Activity, error) { return b.activity, nil }
+func (b *fakeBackend) Operations(ids []string) ([]Item, error) {
+	var items []Item
+	for _, id := range ids {
+		doc := []byte(b.operations[id])
+		items = append(items, Item{ID: id, Status: gjson.GetBytes(doc, "status").String(), Doc: doc})
+	}
+	return items, nil
 }
 
 func (b *fakeBackend) Rows(l list) ([]Row, error) {
-	devices := l == devicesList
+	devices := l == deviceUsersList
 	if b.readErr != nil {
 		return nil, b.readErr
 	}
@@ -60,7 +106,7 @@ func (b *fakeBackend) GroupsOf(_ list, id string) ([]string, error) {
 	b.reads++
 	return slices.Clone(b.member[id]), nil
 }
-func (b *fakeBackend) Run(args []string, stdin string) error {
+func (b *fakeBackend) Run(args []string, stdin string) (string, error) {
 	b.ran = append(b.ran, strings.Join(args, " "))
 	if stdin != "" {
 		b.ran[len(b.ran)-1] += " < " + strings.Join(strings.Fields(stdin), " ")
@@ -75,6 +121,35 @@ func (b *fakeBackend) Run(args []string, stdin string) error {
 	ids := strings.Split(flag("--id")+flag("--user")+flag("--tenant"), ",")
 	if ids[0] == "-" {
 		ids = strings.Fields(stdin)
+	}
+	if args[0] == "operations" {
+		out := ""
+		for _, id := range strings.Fields(strings.ReplaceAll(flag("--device")+" "+stdin, ",", " ")) {
+			if id == "-" {
+				continue
+			}
+			if b.broken[id] {
+				failed = append(failed, id+" is broken")
+				continue
+			}
+			out += fmt.Sprintf(`{"id":"op%s","deviceId":"%s","status":"PENDING"}`+"\n", id, id)
+		}
+		if len(failed) > 0 {
+			return out, &commandError{messages: failed, err: errors.New("exit status 4")}
+		}
+		return out, nil
+	}
+	if data := flag("--data"); data != "" && !b.broken[ids[0]] {
+		now, _ := fields([]byte(b.docs[ids[0]]))
+		change, _ := fields([]byte(data))
+		for _, f := range change {
+			now = slices.DeleteFunc(now, func(o field) bool { return o.name == f.name })
+			if string(f.value) != "null" {
+				now = append(now, f)
+			}
+		}
+		b.docs[ids[0]] = string(object(now))
+		return "", nil
 	}
 	for _, id := range ids {
 		if b.broken[id] {
@@ -97,9 +172,9 @@ func (b *fakeBackend) Run(args []string, stdin string) error {
 		}
 	}
 	if len(failed) > 0 {
-		return &commandError{messages: failed, err: errors.New("exit status 4")}
+		return "", &commandError{messages: failed, err: errors.New("exit status 4")}
 	}
-	return nil
+	return "", nil
 }
 
 func newFake() *fakeBackend {
@@ -107,18 +182,18 @@ func newFake() *fakeBackend {
 		groups: []Group{{ID: "1", Name: "admins"}, {ID: "2", Name: "operators"}, {ID: "3", Name: "readers"}},
 		apps:   []Group{{ID: "10", Name: "cockpit"}, {ID: "11", Name: "oee", SameName: true}, {ID: "12", Name: "oee", SameName: true}},
 		tenants: []Row{
-			{"t100", "t100", "Acme", "acme.example.com", true},
-			{"t200", "t200", "Beta Works", "beta.example.com", false},
-			{"t300", "t300", "Core", "core.example.com", true},
+			{ID: "t100", Title: "t100", Name: "Acme", Extra: "acme.example.com", On: true},
+			{ID: "t200", Title: "t200", Name: "Beta Works", Extra: "beta.example.com", On: false},
+			{ID: "t300", Title: "t300", Name: "Core", Extra: "core.example.com", On: true},
 		},
 		member: map[string][]string{"adoe": {"3"}, "bkim": {}, "clee": {"2", "3"},
 			"t100": {"10"}, "t200": {}, "t300": {"10", "99"}},
 		broken: map[string]bool{},
 		users: []Row{
-			{"adoe", "adoe", "Alex Doe", "adoe@example.com", true},
-			{"bkim", "bkim", "Bo Kim", "bkim@example.com", true},
-			{"clee", "clee", "Casey Lee", "clee@example.com", false},
-			{"device_1", "device_1", "", "", true},
+			{ID: "adoe", Title: "adoe", Name: "Alex Doe", Extra: "adoe@example.com", On: true},
+			{ID: "bkim", Title: "bkim", Name: "Bo Kim", Extra: "bkim@example.com", On: true},
+			{ID: "clee", Title: "clee", Name: "Casey Lee", Extra: "clee@example.com", On: false},
+			{ID: "device_1", Title: "device_1", Name: "", Extra: "", On: true},
 		},
 	}
 	return b
@@ -149,7 +224,10 @@ func drain(m *model, cmd tea.Cmd) (quit bool) {
 
 func start(b *fakeBackend, mode string) *model {
 	m := newModel(b, Session{Host: "https://example.cumulocity.com", Tenant: "t1", User: "adoe", Mode: mode})
-	m.spinTime, m.noticeTime = 0, 0 // no waiting in tests
+	m.spinTime, m.noticeTime, m.restTime, m.pollTime, m.refreshTime = 0, 0, 0, 0, 0 // no waiting in tests
+	for _, p := range m.pages {
+		p.delay = 0
+	}
 	m.Update(tea.WindowSizeMsg{Width: 130, Height: 24})
 	drain(m, m.Init())
 	return m
@@ -206,7 +284,7 @@ func TestKeyNames(t *testing.T) {
 	}
 }
 
-func mark(m *model, id string) bool { return m.page().marked[id] }
+func mark(m *model, id string) bool { return m.page().isMarked(id) }
 
 func TestListShowsUsersWithGroupsAndState(t *testing.T) {
 	m := start(newFake(), "dev")
@@ -215,7 +293,7 @@ func TestListShowsUsersWithGroupsAndState(t *testing.T) {
 		t.Error("device users must not be in the list of users")
 	}
 	press(m, "2")
-	wantText(t, m, "Devices 1", "device_1")
+	wantText(t, m, "Device users 1", "device_1")
 }
 
 func TestPanelFollowsTheCursor(t *testing.T) {
@@ -240,6 +318,11 @@ func TestSearchAndSelection(t *testing.T) {
 	}
 	press(m, "space esc")
 	wantText(t, m, "1 selected", "✓ ○ clee")
+	press(m, "/ k i m enter r")
+	if m.working() {
+		t.Error("still loading after a reload with a search")
+	}
+	press(m, "esc")
 	press(m, "/ a d o e enter")
 	wantText(t, m, "1 selected, 1 not shown")
 	press(m, "a")
@@ -254,7 +337,7 @@ func TestSearchAndSelection(t *testing.T) {
 
 func TestEachListKeepsItsState(t *testing.T) {
 	m := start(newFake(), "dev")
-	press(m, "/ k i m enter space 3")
+	press(m, "/ k i m enter space 5")
 	wantText(t, m, "Tenants 3", "t100")
 	press(m, "1")
 	wantText(t, m, "/ kim", "1 of 3", "1 selected")
@@ -669,6 +752,8 @@ func TestMouse(t *testing.T) {
 
 func TestEveryScreenFitsTheTerminal(t *testing.T) {
 	b := newFake()
+	b.docs = sampleDocs()
+	b.operations = map[string]string{"op101": `{"status":"SUCCESSFUL","c8y_Command":{"result":"a very long line of output which does not fit on small screens 漢字\n\tb"}}`, "op102": `{"status":"FAILED"}`, "op103": `{"status":"FAILED"}`}
 	for i := range 60 {
 		name := fmt.Sprintf("a-long-user-name-%d@example.com", i)
 		b.users = append(b.users, Row{ID: name, Title: name, Name: "Ünï 漢字 Name", On: true})
@@ -677,7 +762,7 @@ func TestEveryScreenFitsTheTerminal(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 5}, {5, 2}, {96, 20}, {200, 50}} {
 		m := start(b, "dev")
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, keys := range []string{"?", "down", "esc", "f", "esc", "a", "/ g r o", "esc", "a", "end", "g", "down down space down space", "enter", "down down down", "c", "y", "c", "c", "esc", "a", "d", "c", "esc", "u", "esc", "3"} {
+		for _, keys := range []string{"?", "down", "esc", "f", "esc", "a", "/ g r o", "esc", "a", "end", "g", "down down space down space", "enter", "down down down", "c", "y", "c", "c", "esc", "a", "d", "c", "esc", "u", "esc", "5", "3", "a", "o", "down", "esc", "s", "l s", "enter", "y", "esc", "esc", "enter", "tab", "enter", "esc", "tab", "tab", "down", "esc", "4", "v", "esc"} {
 			press(m, keys)
 			lines := strings.Split(screenText(m), "\n")
 			if len(lines) > size[1] {
@@ -722,7 +807,7 @@ func TestTenants(t *testing.T) {
 	m := start(b, "dev")
 	m.session.Tenant = "t100"
 	m.Update(tea.WindowSizeMsg{Width: 170, Height: 24})
-	press(m, "3")
+	press(m, "5")
 	wantText(t, m, "Tenants 3", "Company", "Applications", "Beta Works", "○ t200", " cockpit  +1")
 	press(m, "d")
 	wantText(t, m, "Only users can be")
@@ -814,6 +899,22 @@ func TestSnapshots(t *testing.T) {
 	m.theme = newTheme(false)
 	press(m, "/ k i m enter space space g space")
 	snap("12-light")
+	b.docs = sampleDocs()
+	at := time.Now().Add(-7 * time.Minute)
+	b.activity = Activity{Alarms: []Item{{ID: "1", Title: "Pressure is above the limit", Severity: "CRITICAL", Status: "ACTIVE", Time: at}},
+		Operations: []Item{{ID: "2", Title: "$ df -h", Status: "SUCCESSFUL", Time: at}, {ID: "3", Title: "Restart device", Status: "EXECUTING", Time: at}}}
+	press(m, "ctrl+u esc esc 3")
+	snap("13-light-devices")
+	press(m, "down enter")
+	snap("14-light-page")
+	m.theme = newTheme(true)
+	press(m, "esc o")
+	snap("15-operation")
+	resize(80, 24)
+	press(m, "esc")
+	snap("16-narrow")
+	press(m, "enter")
+	snap("17-narrow-page")
 }
 
 func TestCommandText(t *testing.T) {

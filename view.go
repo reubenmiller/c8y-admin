@@ -43,6 +43,8 @@ func (m *model) View() tea.View {
 		lines = append(lines, "")
 	}
 	switch {
+	case m.focus == onPage:
+		lines = append(lines, m.pageFrame()...)
 	case m.split():
 		listWidth := m.width - m.panelWidth()
 		list := m.listFrame(listWidth)
@@ -88,10 +90,15 @@ func (m *model) badge(text string, style lipgloss.Style) string {
 func (m *model) tabLine() string {
 	t := m.theme
 	line := " "
+	// the numbers are left out if they don't fit
+	total := 24
+	for _, p := range m.pages {
+		total += len(p.title()) + 9
+	}
 	for i, p := range m.pages {
 		label := p.title()
-		if p.loaded {
-			label += fmt.Sprintf(" %d", len(p.all))
+		if p.loaded && total <= m.width {
+			label += " " + p.count()
 		}
 		width := ansi.StringWidth(label) + 2
 		m.zone(ansi.StringWidth(line), 0, width, 1, func() tea.Cmd { return m.show(p.list) })
@@ -145,12 +152,12 @@ func (m *model) listFrame(width int) []string {
 	f.title = bold.Render(p.title())
 	count := fmt.Sprintf("%d of %d", len(p.shown), len(p.all))
 	if len(p.shown) == len(p.all) {
-		count = fmt.Sprint(len(p.all))
+		count = p.count()
 	}
 	if n := len(p.marked); n > 0 {
 		hidden := n
 		for _, row := range p.shown {
-			if p.marked[row.ID] {
+			if p.isMarked(row.ID) {
 				hidden--
 			}
 		}
@@ -161,7 +168,7 @@ func (m *model) listFrame(width int) []string {
 		f.title += "  " + fg(t.accent).Bold(true).Render(text)
 	}
 	f.right = fg(t.subtle).Render(count)
-	if p.loading {
+	if p.loading || p.searching {
 		f.right = m.spinner() + " " + f.right
 	}
 
@@ -174,11 +181,11 @@ func (m *model) listFrame(width int) []string {
 	switch {
 	case !p.loaded && p.loadErr != nil:
 		lines = append(lines, "", "  "+fg(t.bad).Render("Could not load the list. Press r to try again."))
-	case !p.loaded || (p.only != nil && p.onlyIDs == nil):
+	case p.waiting():
 		lines = append(lines, "", "  "+m.spinner()+" "+fg(t.subtle).Render("Loading "+strings.ToLower(p.title())))
 	case len(p.shown) == 0:
 		text := fmt.Sprintf("No %s matches", p.rowNoun())
-		if len(p.all) == 0 {
+		if len(p.all) == 0 && p.search == "" && p.only == nil {
 			text = fmt.Sprintf("There are no %ss", p.rowNoun())
 		}
 		lines = append(lines, "", "  "+fg(t.subtle).Render(text))
@@ -204,7 +211,7 @@ func (m *model) clickRow(i int, mark bool) tea.Cmd {
 	if i < len(p.shown) {
 		m.focus, m.notice, p.cursor = onList, "", i
 		if mark {
-			p.toggleMark(p.shown[i].ID)
+			p.toggleMark(p.shown[i])
 		}
 	}
 	return nil
@@ -216,6 +223,12 @@ func (m *model) searchLine(width, y int) string {
 	hint := "name, email or state"
 	if p.list == tenantsList {
 		hint = "tenant, company, domain or state"
+	}
+	if p.list == devicesList {
+		hint = "name, type, serial number or id"
+	}
+	if p.list == deviceGroupsList {
+		hint = "name, type or id"
 	}
 	switch {
 	case m.focus == onSearch && m.popup == noPopup:
@@ -264,6 +277,12 @@ func (m *model) columns(width int) columns {
 	if p.list == tenantsList {
 		c.names = [3]string{"Tenant", "Company", "Applications"}
 	}
+	if p.list == devicesList {
+		c.names = [3]string{"Device", "Type", "Active alarms"}
+	}
+	if p.list == deviceGroupsList {
+		c.names = [3]string{"Group", "Type", "ID"}
+	}
 	rest := max(1, width-6)
 	c.title = min(rest, max(8, min(p.titleWide, max(12, rest*45/100))))
 	rest -= c.title + 2
@@ -290,17 +309,20 @@ func (m *model) row(p *page, i int, c columns, words []string, width int) string
 		barColor = t.subtle
 	}
 	text := base
-	if !row.On {
+	if (!row.On && !p.list.remote()) || p.stale() {
 		text = base.Foreground(t.subtle)
 	}
 	mark := base.Render("  ")
-	if p.marked[row.ID] {
+	if p.isMarked(row.ID) {
 		mark = base.Foreground(t.accent).Bold(true).Render(symYes + " ")
 		text = text.Bold(true)
 	}
 	state := base.Foreground(t.good).Render(symOn)
 	if !row.On {
 		state = base.Foreground(t.bad).Render(symOff)
+	}
+	if p.list.remote() && row.State == "" {
+		state = base.Foreground(t.subtle).Render("·")
 	}
 	if m.busy(p.list, row.ID) {
 		state = base.Foreground(t.accent).Render(spinner[m.spin%len(spinner)])
@@ -311,9 +333,18 @@ func (m *model) row(p *page, i int, c columns, words []string, width int) string
 		}
 		return highlight(pad(s, w), words, style, style.Foreground(t.accent).Underline(true))
 	}
+	last := ""
+	switch {
+	case p.list == devicesList:
+		last = m.alarmChips(row, c.groups, base)
+	case p.list == deviceGroupsList:
+		last = cell(row.ID, c.groups, base.Foreground(t.subtle))
+	default:
+		last = m.chips(p, row.ID, c.groups, base)
+	}
 	line := base.Foreground(barColor).Render(bar) + mark + state + base.Render(" ") + cell(row.Title, c.title, text) +
 		base.Render(c.gap(c.name)) + cell(row.Name, c.name, text.Bold(false)) + base.Render(c.gap(c.groups)) +
-		m.chips(p, row.ID, c.groups, base)
+		last
 	return line + base.Render(strings.Repeat(" ", max(0, width-ansi.StringWidth(line))))
 }
 
@@ -368,6 +399,9 @@ func (m *model) chips(p *page, id string, width int, base lipgloss.Style) string
 // ---- panel ----
 
 func (m *model) panelFrame(x, width int) []string {
+	if m.list.remote() {
+		return m.remotePanel(x, width)
+	}
 	t, p := m.theme, m.page()
 	rows := m.panelRows()
 	inner := width - 2
@@ -578,6 +612,8 @@ func (m *model) statusLine() string {
 	switch {
 	case m.quitting:
 		return " " + m.spinner() + " Finishing the current change before leaving. Ctrl+C again leaves now"
+	case m.preparing != "":
+		return " " + m.spinner() + " " + ansi.Truncate(clean(m.preparing), max(0, m.width-4), "…")
 	case m.notice != "" && m.noticeKind == noticeError:
 		return " " + fg(t.bad).Bold(true).Render(symNo+" ") + fg(t.bad).Render(ansi.Truncate(m.notice, m.width-4, "…"))
 	case m.notice != "" && m.noticeKind == noticeGood:
@@ -631,8 +667,37 @@ func (m *model) keyLine(y int) string {
 		if m.current() != nil {
 			keys = append(keys, "x", "stop")
 		}
-	case m.popup == helpPopup:
-		keys, last = []string{"esc", "close"}, nil
+	case m.popup == helpPopup || m.popup == itemPopup:
+		keys, last = []string{"↑↓", "scroll", "esc", "close"}, nil
+	case m.popup == draftPopup:
+		keys, last = []string{"e", "edit again", "esc", "discard"}, nil
+	case m.popup == operationPopup:
+		keys, last = []string{"enter", "choose", "esc", "close"}, nil
+	case m.popup == shellPopup:
+		keys, last = []string{"enter", "review", "↑↓", "earlier commands", "esc", "close"}, nil
+	case m.popup == resultPopup:
+		keys, last = []string{"s", "next command", "↑↓", "scroll", "c", "show commands", "esc", "close"}, nil
+		if m.showCommands {
+			keys[5] = "hide commands"
+		}
+	case m.focus == onPage:
+		keys = []string{"tab", "next section", "↑↓", "move"}
+		if m.open.section == alarmsSection || m.open.section == operationsSection {
+			keys = append(keys, "enter", "details")
+		}
+		if m.session.canUpdate() {
+			if m.open.key.list == devicesList {
+				keys = append(keys, "s", "shell", "o", "operation")
+			}
+			keys = append(keys, "e", "edit JSON")
+		}
+		if len(m.jobs) > 0 {
+			if m.canUndo() {
+				keys = append(keys, "u", "undo")
+			}
+			keys = append(keys, "c", "changes")
+		}
+		last = []string{"esc", "back", "?", "help"}
 	case m.focus == onPanel:
 		keys, last = []string{"space", "add or remove", "enter", "review", "type", "filter", "esc", "back"}, nil
 		if !m.session.canUpdate() {
@@ -641,13 +706,32 @@ func (m *model) keyLine(y int) string {
 	case m.focus == onSearch:
 		keys, last = []string{"enter", "keep", "esc", "clear", "↑↓", "move"}, nil
 	default:
-		keys = []string{"/", "search", "space", "select", "a", "all", "g", p.groupNoun() + "s"}
-		if m.session.canUpdate() && p.list != tenantsList {
-			keys = append(keys, "e", "enable", "d", "disable")
+		keys = []string{"/", "search", "space", "select", "a", "all"}
+		change := m.session.canUpdate()
+		switch p.list {
+		case devicesList:
+			keys = append(keys, "enter", "open")
+			if change {
+				keys = append(keys, "s", "shell", "o", "operation", "e", "edit JSON")
+			}
+			keys = append(keys, "f", "by group")
+		case deviceGroupsList:
+			keys = []string{"/", "search", "enter", "devices", "v", "JSON"}
+			if change {
+				keys = append(keys, "e", "edit JSON")
+			}
+		default:
+			keys = append(keys, "g", p.groupNoun()+"s")
+			if change && p.list != tenantsList {
+				keys = append(keys, "e", "enable", "d", "disable")
+			}
+			keys = append(keys, "f", "by "+p.groupNoun(), "v", "JSON")
 		}
-		keys = append(keys, "f", "by "+p.groupNoun())
 		if len(m.jobs) > 0 {
-			keys = append(keys, "u", "undo", "c", "changes")
+			if m.canUndo() {
+				keys = append(keys, "u", "undo")
+			}
+			keys = append(keys, "c", "changes")
 		}
 		last = []string{"?", "help", "q", "quit"}
 	}
@@ -663,7 +747,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"f", "a", "c", "↑↓", "space", "u", "e", "d", "/", "type"} {
+	for _, key := range []string{"v", "f", "a", "c", "↑↓", "space", "u", "o", "e", "d", "tab", "/", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}

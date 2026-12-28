@@ -9,6 +9,7 @@ import (
 // theme has the colors for a dark or a light terminal. Bubble Tea reduces them if the terminal
 // has fewer. No state is shown by color alone
 type theme struct {
+	dark                                                                  bool
 	accent, onAccent, onFocus, subtle, border, row, chip, good, bad, info color.Color
 	// hues are for the groups, so the same group is easy to find in many rows
 	hues []color.Color
@@ -18,6 +19,7 @@ func newTheme(dark bool) theme {
 	pick := lipgloss.LightDark(dark)
 	c := func(light, dark string) color.Color { return pick(lipgloss.Color(light), lipgloss.Color(dark)) }
 	return theme{
+		dark:     dark,
 		accent:   c("#9A6700", "#FFBE00"),
 		onAccent: c("#FFFFFF", "#212121"),
 		onFocus:  c("#FFFFFF", "#17191E"),

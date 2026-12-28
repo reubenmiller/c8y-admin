@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -30,9 +31,31 @@ type job struct {
 	undoes   *job // the job which this one takes back
 	undone   bool
 	retried  bool
+
+	// a change of the JSON
+	conflicts []string // fields which somebody else changed meanwhile
+	after     []byte   // the JSON after the change
+	afterErr  error
+
+	// operations
+	sent        []sent
+	followUntil time.Time
+	polls       int
+	pollErr     error
 }
 
-type doneMsg struct{ err error }
+type (
+	doneMsg struct {
+		output string
+		err    error
+	}
+	// afterMsg has the JSON after a change
+	afterMsg struct {
+		job *job
+		doc []byte
+		err error
+	}
+)
 
 func (j *job) finished() bool { return j.state == jobDone || j.state == jobFailed }
 
@@ -119,20 +142,32 @@ func (m *model) nextJob() tea.Cmd {
 
 func (m *model) runStep(j *job) tea.Cmd {
 	cmd, backend := j.commands[len(j.errs)], m.backend
-	return func() tea.Msg { return doneMsg{backend.Run(cmd.Args(), cmd.Stdin())} }
+	return func() tea.Msg { output, err := backend.Run(cmd.Args(), cmd.Stdin()); return doneMsg{output, err} }
 }
 
-func (m *model) commandDone(err error) tea.Cmd {
+func (m *model) commandDone(msg doneMsg) tea.Cmd {
 	j := m.current()
-	j.errs = append(j.errs, err)
+	j.errs = append(j.errs, msg.err)
 	if len(j.errs) < len(j.commands) && !j.stop {
 		return m.runStep(j)
 	}
 	if m.quitting {
 		return tea.Quit
 	}
+	if j.commands[0].Kind == sendOperation {
+		return m.operationsSent(j, msg.output)
+	}
 	j.state = jobChecking
 	p := m.pages[j.list]
+	for _, cmd := range j.commands {
+		for _, row := range cmd.Rows {
+			m.outdated(j.list, row.ID)
+		}
+	}
+	if j.commands[0].Kind == editDoc {
+		id, backend := j.commands[0].Rows[0].ID, m.backend
+		return tea.Batch(p.load(), func() tea.Msg { doc, err := backend.Doc(j.list, id); return afterMsg{j, doc, err} })
+	}
 	for _, row := range j.changedMembers() {
 		delete(p.member, row.ID)
 	}
@@ -146,11 +181,21 @@ func (m *model) checkJob() tea.Cmd {
 	if j == nil || j.state != jobChecking || m.pages[j.list].loading {
 		return nil
 	}
+	if j.commands[0].Kind == editDoc && j.after == nil && j.afterErr == nil {
+		return nil
+	}
 	p := m.pages[j.list]
 	if p.loadErr == nil && slices.ContainsFunc(j.changedMembers(), func(row Row) bool { return !p.hasMember(row.ID) }) {
 		return nil
 	}
 	switch {
+	case j.commands[0].Kind == editDoc:
+		if j.afterErr != nil {
+			j.problems = append(j.problems, "The result was not checked: "+clean(j.afterErr.Error()))
+		} else if names := notApplied(j.commands[0].Body, j.after); len(names) > 0 && !m.session.Dry {
+			j.open = j.commands
+			j.problems = append(j.problems, "Different from what was sent: "+clean(strings.Join(names, ", ")))
+		}
 	case p.loadErr != nil:
 		j.problems = append(j.problems, "The result was not checked: "+clean(p.loadErr.Error()))
 	case !m.session.Dry:
@@ -188,11 +233,23 @@ func (m *model) checkJob() tea.Cmd {
 // undo proposes the opposite of the last job which was not taken back yet
 func (m *model) undo() tea.Cmd {
 	for _, j := range slices.Backward(m.jobs) {
-		if j.undone || j.undoes != nil || m.session.Dry {
+		// an operation can't be taken back
+		if j.undone || j.undoes != nil || m.session.Dry || j.commands[0].Kind == sendOperation {
 			continue
 		}
 		if !j.finished() {
 			return m.notify(noticeInfo, "The last change is still running")
+		}
+		if cmd := j.commands[0]; cmd.Kind == editDoc {
+			if j.state == jobFailed {
+				j.undone = true
+				continue
+			}
+			if m.anyBusy(j.list, cmd.Rows) {
+				return m.notify(noticeInfo, "This is still being changed")
+			}
+			// compared with the server first, as it can have changed again
+			return m.propose(edit{list: j.list, row: cmd.Rows[0], base: cmd.Body, body: cmd.Undo, undoes: j})
 		}
 		commands := m.opposite(j)
 		if len(commands) == 0 {
@@ -211,6 +268,13 @@ func (m *model) undo() tea.Cmd {
 		return nil
 	}
 	return m.notify(noticeInfo, "Nothing to undo")
+}
+
+// canUndo is true if there is a change which was not taken back. Operations can't be
+func (m *model) canUndo() bool {
+	return slices.ContainsFunc(m.jobs, func(j *job) bool {
+		return !j.undone && j.undoes == nil && j.commands[0].Kind != sendOperation
+	})
 }
 
 // opposite returns the commands to take a job back. Rows which were not changed, or were changed
@@ -258,7 +322,7 @@ func (m *model) retry() tea.Cmd {
 				return m.notify(noticeInfo, "These are still being changed")
 			}
 		}
-		m.confirm(&job{list: j.list, commands: j.open, undoes: j.undoes})
+		m.confirm(&job{list: j.list, commands: j.open, undoes: j.undoes, conflicts: j.conflicts})
 		m.retries = j
 		return nil
 	}

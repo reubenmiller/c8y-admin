@@ -16,6 +16,8 @@ const (
 	removeFromGroup
 	subscribeApp
 	unsubscribeApp
+	editDoc
+	sendOperation
 )
 
 // Command is one c8y command, and the change it should make to each of its rows
@@ -25,11 +27,21 @@ type Command struct {
 	Rows  []Row
 	// Workers is the number of users to change at the same time. 0 is the setting of c8y
 	Workers int
+
+	// only for editDoc and sendOperation
+	List    list
+	Label   string   // what the operation does
+	Body    []field  // the fields to send
+	Undo    []field  // the values before the change
+	Preview []string // lines which start with "+", "-" or a space
 }
 
 // userWorkers is used for updates of many users. Changes of groups run one after the other, as
 // it is not known how a tenant handles several changes of one group at the same time
 const userWorkers = 5
+
+var editCommands = map[list]string{usersList: "users", deviceUsersList: "users", tenantsList: "tenants",
+	devicesList: "inventory", deviceGroupsList: "inventory"}
 
 // Args returns the arguments for c8y. The user confirms the commands on the screen, so
 // --force turns off the second question
@@ -43,6 +55,11 @@ func (c Command) Args() []string {
 		list = c.pipeOr(list)
 	}
 	switch c.Kind {
+	case editDoc:
+		// --template would change large numbers, as it calculates with floats
+		return []string{editCommands[c.List], "update", "--id", list, "--data", string(object(c.Body)), "--force"}
+	case sendOperation:
+		return []string{"operations", "create", "--device", list, "--data", string(object(c.Body)), "--output", "json", "--compact", "--force"}
 	case enableUser, disableUser:
 		args := []string{"users", "update", "--id", list, fmt.Sprintf("--enabled=%v", c.Kind == enableUser)}
 		if c.Workers > 0 {
@@ -60,15 +77,16 @@ func (c Command) Args() []string {
 	}
 }
 
-// pipeOr returns "-" for the commands which take only one tenant, but read more from a pipe
+// pipeOr returns "-" for the commands which take only one row in all versions, but read more from
+// a pipe
 func (c Command) pipeOr(list string) string {
-	if c.Kind == subscribeApp || c.Kind == unsubscribeApp {
+	if c.Kind == subscribeApp || c.Kind == unsubscribeApp || c.Kind == sendOperation {
 		return "-"
 	}
 	return list
 }
 
-// Stdin is the input of the command: one tenant on each line
+// Stdin is the input of the command: one id on each line
 func (c Command) Stdin() string {
 	if len(c.Rows) < 2 || c.pipeOr("") == "" {
 		return ""
@@ -101,6 +119,13 @@ func (c Command) String() string {
 func (c Command) Sentence() string {
 	rows := plural(len(c.Rows), c.noun())
 	switch c.Kind {
+	case editDoc:
+		return "Change the JSON of " + titles(c.Rows)
+	case sendOperation:
+		if len(c.Rows) == 1 {
+			rows = c.Rows[0].Title
+		}
+		return fmt.Sprintf("Send %q to %s", c.Label, rows)
 	case enableUser:
 		return "Enable " + rows
 	case disableUser:
@@ -120,7 +145,7 @@ func (c Command) Sentence() string {
 func (c Command) Done() string {
 	verb, rest, _ := strings.Cut(c.Sentence(), " ")
 	past := map[string]string{"Enable": "Enabled", "Disable": "Disabled", "Add": "Added", "Remove": "Removed",
-		"Subscribe": "Subscribed", "Unsubscribe": "Unsubscribed"}
+		"Subscribe": "Subscribed", "Unsubscribe": "Unsubscribed", "Change": "Changed", "Send": "Sent"}
 	return past[verb] + " " + rest
 }
 
@@ -133,10 +158,15 @@ func (k changeKind) opposite() changeKind {
 func (c Command) removes() bool { return c.Kind == removeFromGroup || c.Kind == unsubscribeApp }
 
 // changesGroups is true if the command changes the groups of its rows, not their state
-func (c Command) changesGroups() bool { return c.Kind != enableUser && c.Kind != disableUser }
+func (c Command) changesGroups() bool {
+	return c.Kind != enableUser && c.Kind != disableUser && c.Kind != editDoc && c.Kind != sendOperation
+}
 
 // noun is what the rows of the command are
 func (c Command) noun() string {
+	if c.Kind == editDoc || c.Kind == sendOperation {
+		return c.List.noun()
+	}
 	if c.Kind == subscribeApp || c.Kind == unsubscribeApp {
 		return "tenant"
 	}
