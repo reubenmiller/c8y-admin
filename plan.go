@@ -1,0 +1,205 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type changeKind int
+
+const (
+	enableUser changeKind = iota
+	disableUser
+	addToGroup
+	removeFromGroup
+)
+
+// Command is one c8y command, and the change it should make to each of its users
+type Command struct {
+	Kind  changeKind
+	Group Group
+	Users []User
+	// Workers is the number of users to change at the same time. 0 is the setting of c8y
+	Workers int
+}
+
+// userWorkers is used for updates of many users. Changes of groups run one after the other, as
+// it is not known how a tenant handles several changes of one group at the same time
+const userWorkers = 5
+
+// Args returns the arguments for c8y. The user confirms the commands on the screen, so
+// --force turns off the second question
+func (c Command) Args() []string {
+	ids := make([]string, 0, len(c.Users))
+	for _, u := range c.Users {
+		ids = append(ids, csvValue(u.ID))
+	}
+	list := strings.Join(ids, ",")
+	switch c.Kind {
+	case enableUser, disableUser:
+		args := []string{"users", "update", "--id", list, fmt.Sprintf("--enabled=%v", c.Kind == enableUser)}
+		if c.Workers > 0 {
+			args = append(args, "--workers", strconv.Itoa(c.Workers))
+		}
+		return append(args, "--force")
+	case addToGroup:
+		return []string{"userreferences", "addUserToGroup", "--group", groupRef(c.Group), "--user", list, "--force"}
+	default:
+		return []string{"userreferences", "deleteUserFromGroup", "--group", groupRef(c.Group), "--user", list, "--force"}
+	}
+}
+
+// String returns the command as it can be pasted in a shell
+func (c Command) String() string {
+	words := []string{"c8y"}
+	for _, arg := range c.Args() {
+		words = append(words, shellQuote(arg))
+	}
+	return clean(strings.Join(words, " "))
+}
+
+// Describe says what the command does with one user, e.g. "add to readers"
+func (c Command) Describe() string {
+	switch c.Kind {
+	case enableUser:
+		return "enable"
+	case disableUser:
+		return "disable"
+	case addToGroup:
+		return "add to " + clean(c.Group.Name)
+	default:
+		return "remove from " + clean(c.Group.Name)
+	}
+}
+
+// needsDelete is true if the session mode must allow deleting
+func (c Command) needsDelete() bool { return c.Kind == removeFromGroup }
+
+// planEnabled returns the command which sets the state of the users which don't have it yet
+func planEnabled(users []User, enabled bool, workers int) []Command {
+	cmd := Command{Kind: disableUser}
+	if enabled {
+		cmd.Kind = enableUser
+	}
+	for _, u := range users {
+		if u.Enabled != enabled {
+			cmd.Users = append(cmd.Users, u)
+		}
+	}
+	if len(cmd.Users) == 0 {
+		return nil
+	}
+	if len(cmd.Users) > 1 {
+		cmd.Workers = workers
+	}
+	return []Command{cmd}
+}
+
+// planGroups returns the commands for the wanted groups. There is one command for each group,
+// as c8y v2.60.0 only uses the first of several groups. Users which are already in (or not in)
+// a group are left out. A group which is not in want is not changed
+func planGroups(users []User, groups []Group, member map[string][]string, want map[string]bool) []Command {
+	var adds, removes []Command
+	for _, g := range groups {
+		in, ok := want[g.ID]
+		if !ok {
+			continue
+		}
+		cmd := Command{Kind: removeFromGroup, Group: g}
+		if in {
+			cmd.Kind = addToGroup
+		}
+		for _, u := range users {
+			if slices.Contains(member[u.ID], g.ID) != in {
+				cmd.Users = append(cmd.Users, u)
+			}
+		}
+		if len(cmd.Users) == 0 {
+			continue
+		}
+		if in {
+			adds = append(adds, cmd)
+		} else {
+			removes = append(removes, cmd)
+		}
+	}
+	// add first: a user who moves to another group is never without one
+	return append(adds, removes...)
+}
+
+// unfinished returns the changes which are not visible in the reloaded users
+func unfinished(cmds []Command, users []User, member map[string][]string) []Command {
+	byID := map[string]User{}
+	for _, u := range users {
+		byID[u.ID] = u
+	}
+	var open []Command
+	for _, cmd := range cmds {
+		rest := Command{Kind: cmd.Kind, Group: cmd.Group}
+		for _, u := range cmd.Users {
+			now, exists := byID[u.ID]
+			groups, known := member[u.ID]
+			done := false
+			switch cmd.Kind {
+			case enableUser:
+				done = exists && now.Enabled
+			case disableUser:
+				done = exists && !now.Enabled
+			case addToGroup:
+				done = known && slices.Contains(groups, cmd.Group.ID)
+			case removeFromGroup:
+				done = known && !slices.Contains(groups, cmd.Group.ID)
+			}
+			if !done {
+				rest.Users = append(rest.Users, u)
+			}
+		}
+		if len(rest.Users) > 0 {
+			open = append(open, rest)
+		}
+	}
+	return open
+}
+
+// groupRef returns the name of the group if c8y reads it as a plain name, otherwise the id
+func groupRef(g Group) string {
+	plain := g.Name != "" && strings.Trim(g.Name, "0123456789") != ""
+	for _, r := range g.Name {
+		if !(r == ' ' || r == '-' || r == '_' || r == '.' ||
+			(r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+			plain = false
+		}
+	}
+	if !plain || strings.TrimSpace(g.Name) != g.Name || strings.HasPrefix(g.Name, "-") {
+		return g.ID
+	}
+	return g.Name
+}
+
+// csvValue quotes one value of a comma-separated flag
+func csvValue(s string) string {
+	if strings.ContainsAny(s, ",\"\n\r") {
+		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	}
+	return s
+}
+
+func shellQuote(s string) string {
+	safe := func(r rune) bool {
+		return strings.ContainsRune("@%+=:,./-_", r) ||
+			(r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+	}
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", word)
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
