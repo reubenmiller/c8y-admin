@@ -4,8 +4,8 @@
 //
 // It waits before each request, as the answers of the fake server are much faster than the ones
 // of a tenant. It also stores which tenant has which application, as the fake server does not,
-// and simulates the devices: see agent.go and
-// search.go.
+// and simulates the devices: see agent.go,
+// names.go and search.go.
 package main
 
 import (
@@ -44,7 +44,8 @@ func main() {
 	self := "http://" + listener.Addr().String()
 	fmt.Printf("PROXY=%s\n", self)
 
-	go (&agent{target: target.String(), names: map[string]string{}, client: http.Client{Timeout: 10 * time.Second}}).run()
+	devices := &agent{target: target.String(), names: map[string]string{}, client: http.Client{Timeout: 10 * time.Second}}
+	go devices.run()
 	subs := &subscriptions{target: target.String(), self: self, apps: map[string][]app{}}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	mux := http.NewServeMux()
@@ -52,6 +53,20 @@ func main() {
 	mux.HandleFunc("POST /tenant/tenants/{tenant}/applications", subs.add)
 	mux.HandleFunc("DELETE /tenant/tenants/{tenant}/applications/{app}", subs.remove)
 	mux.Handle("GET /inventory/managedObjects", strict(search(proxy)))
+	// the fake server deletes the user
+	mux.HandleFunc("DELETE /user/{tenant}/users/{user}/totpSecret/revoke", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	names := &named{devices: devices, next: proxy, names: map[string]string{}}
+	mux.Handle("GET /alarm/", names)
+	mux.Handle("GET /event/", names)
+	mux.HandleFunc("PUT /alarm/alarms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r)
+		var alarm struct{ Source struct{ ID string } }
+		if err := devices.request(http.MethodGet, "/alarm/alarms/"+r.PathValue("id"), nil, &alarm); err == nil {
+			if err := devices.countAlarms(alarm.Source.ID); err != nil {
+				log.Print(err)
+			}
+		}
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// c8y sends users as links, and the fake server only knows links with its own address
 		body, err := io.ReadAll(r.Body)

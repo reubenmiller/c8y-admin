@@ -11,11 +11,13 @@ import (
 )
 
 // Tenants know "or" in queries, and wildcards which ignore the case. The fake server does not, so
-// search answers queries with a group like (name eq '*a*' or type eq '*a*')
+// search answers queries with a group like (name eq '*a*' or type eq '*a*'). It also compares
+// numbers, which the fake server only does for text
 
 var (
 	term    = `[\w.]+ eq '(?:[^']|'')*'`
 	orGroup = regexp.MustCompile(`\(` + term + `(?: or ` + term + `)+\)`)
+	number  = regexp.MustCompile(`([\w.]+) gt (\d+)`)
 	oneTerm = regexp.MustCompile(`([\w.]+) eq '((?:[^']|'')*)'`)
 )
 
@@ -27,18 +29,19 @@ func search(next http.Handler) http.Handler {
 			name = "q"
 		}
 		groups := orGroup.FindAllString(values.Get(name), -1)
-		if r.Method != http.MethodGet || len(groups) == 0 {
+		numbers := number.FindAllStringSubmatch(values.Get(name), -1)
+		if r.Method != http.MethodGet || len(groups)+len(numbers) == 0 {
 			next.ServeHTTP(w, r)
 			return
 		}
-		number := func(name string, other int) int {
+		param := func(name string, other int) int {
 			if n, err := strconv.Atoi(values.Get(name)); err == nil && n > 0 {
 				return n
 			}
 			return other
 		}
-		size, page := number("pageSize", 5), number("currentPage", 1)
-		values.Set(name, orGroup.ReplaceAllString(values.Get(name), "name eq '*'"))
+		size, page := param("pageSize", 5), param("currentPage", 1)
+		values.Set(name, number.ReplaceAllString(orGroup.ReplaceAllString(values.Get(name), "name eq '*'"), "name eq '*'"))
 		values.Set("pageSize", "2000")
 		values.Set("currentPage", "1")
 		all := r.Clone(r.Context())
@@ -55,7 +58,7 @@ func search(next http.Handler) http.Handler {
 		}
 		matching := []map[string]any{}
 		for _, object := range found.ManagedObjects {
-			if matches(object, groups) {
+			if matches(object, groups) && greater(object, numbers) {
 				matching = append(matching, object)
 			}
 		}
@@ -81,7 +84,23 @@ func matches(object map[string]any, groups []string) bool {
 	return true
 }
 
+// greater is true if all the numbers are greater than their limit
+func greater(object map[string]any, terms [][]string) bool {
+	for _, term := range terms {
+		limit, _ := strconv.ParseFloat(term[2], 64)
+		if n, ok := find(object, term[1]).(float64); !ok || n <= limit {
+			return false
+		}
+	}
+	return true
+}
+
 func value(object map[string]any, path string) string {
+	text, _ := find(object, path).(string)
+	return text
+}
+
+func find(object map[string]any, path string) any {
 	if path == "_id" {
 		path = "id"
 	}
@@ -90,8 +109,7 @@ func value(object map[string]any, path string) string {
 		fields, _ := current.(map[string]any)
 		current = fields[name]
 	}
-	text, _ := current.(string)
-	return text
+	return current
 }
 
 func like(pattern, text string) bool {

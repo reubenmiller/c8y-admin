@@ -12,7 +12,7 @@ import (
 
 func (m *model) popupWidth() int {
 	wide := max(12, min(m.width-4, 68))
-	if m.showCommands && m.popup != pickPopup && m.popup != helpPopup && m.popup != itemPopup {
+	if m.showCommands && (m.popup == confirmPopup || m.popup == changesPopup || m.popup == resultPopup) {
 		wide = max(12, min(m.width-4, 116))
 	}
 	if m.popup == resultPopup || m.popup == itemPopup || (m.popup == confirmPopup && len(m.proposed.commands[0].Preview) > 0) {
@@ -33,9 +33,9 @@ func (m *model) drawPopup(lines []string) []string {
 	case pickPopup:
 		wide = min(wide, 50)
 		p := m.page()
-		f.title = bold.Render(fmt.Sprintf("Show %ss with one %s", p.rowNoun(), p.groupNoun()))
-		if p.list != tenantsList {
-			f.title = bold.Render("Show users in one group")
+		f.title = bold.Render("Show users in one group")
+		if p.list == tenantsList {
+			f.title = bold.Render("Show tenants with one application")
 		}
 		groups := m.pick.match(p.groups)
 		for i, g := range groups {
@@ -59,18 +59,32 @@ func (m *model) drawPopup(lines []string) []string {
 	case draftPopup:
 		f.title = bold.Render("This text can't be used")
 		body = m.draftLines(wide - 2)
-	case operationPopup:
-		f.title = bold.Render("Send an operation to " + m.targetName(m.opTargets))
-		body = m.operationLines(wide - 2)
+	case menuPopup:
+		wide = min(wide, 60)
+		f.title = bold.Render(m.menu.title)
+		body = m.menuLines(wide - 2)
+		cursor = m.menu.cursor
+		click = func(i int) tea.Cmd { m.menu.cursor = i; return m.menuKey("enter", "") }
+	case rowsPopup:
+		f.title = bold.Render(m.picker.title)
+		body = m.pickerLines(wide - 2)
+		cursor = m.picker.cursor
+		click = func(i int) tea.Cmd { m.picker.cursor = i; return m.pickerKey("enter", "") }
+	case formPopup:
+		f.title = bold.Render(m.form.title)
+		body = m.formLines(wide - 2)
+		foot = []string{"", ""}
 		click = func(i int) tea.Cmd {
-			if i >= len(operationKinds) {
-				return nil
+			if i < len(m.form.fields) {
+				if m.form.at == i && m.form.fields[i].kind != textField {
+					return m.formKey("space", "")
+				}
+				m.form.at = i
 			}
-			m.opCursor = i
-			return m.operationKey("enter")
+			return nil
 		}
 	case shellPopup:
-		f.title = bold.Render("Shell command on " + m.targetName(m.opTargets))
+		f.title = bold.Render("Shell command on " + m.targetName(m.opTarget))
 		body = m.shellLines(wide - 2)
 	case resultPopup:
 		f.title = bold.Render(m.result.commands[0].Label)
@@ -92,6 +106,25 @@ func (m *model) drawPopup(lines []string) []string {
 		}
 		head = []string{filter, ""}
 	}
+	if m.popup == menuPopup || m.popup == rowsPopup {
+		typed := ""
+		if m.popup == menuPopup {
+			typed = m.menu.filter
+		} else {
+			typed = m.picker.search
+			if n := len(m.picker.marked); n > 0 {
+				f.title += "  " + fg(t.accent).Bold(true).Render(fmt.Sprintf("%d selected", n))
+			}
+			if m.picker.loading || m.picker.searching {
+				f.right = m.spinner()
+			}
+		}
+		filter := "  " + fg(t.accent).Bold(true).Render("/") + " " + typed + fg(t.accent).Render("▏")
+		if typed == "" {
+			filter += fg(t.subtle).Render("type to filter")
+		}
+		head = []string{filter, ""}
+	}
 	if m.popup == shellPopup {
 		head = []string{"", m.shellInput(wide - 2), ""}
 	}
@@ -105,6 +138,12 @@ func (m *model) drawPopup(lines []string) []string {
 	content := len(body)
 	if m.popup == pickPopup {
 		content = max(1, len(m.page().groups))
+	}
+	if m.popup == menuPopup {
+		content = len(m.menu.items)
+	}
+	if m.popup == rowsPopup {
+		content = max(len(body), 14)
 	}
 	if v != nil {
 		content = max(content, v.most)
@@ -126,6 +165,9 @@ func (m *model) drawPopup(lines []string) []string {
 	x, y := max(0, (m.width-wide)/2), max(0, (len(lines)-height)/2)
 	if m.popup == confirmPopup {
 		foot[0], foot[1] = "", m.confirmButtons(x+1, y+height-2, wide-2)
+	}
+	if m.popup == formPopup {
+		foot[1] = m.formButtons(x+1, y+height-2, wide-2)
 	}
 	if v != nil {
 		head[0] = m.filterLine(v, x+1, y+1, wide-2)
@@ -154,7 +196,7 @@ func (m *model) pickLine(g Group, cursor bool, width int) string {
 // question is the title of the confirmation
 func (m *model) question() string {
 	j := m.proposed
-	if j.commands[0].Kind == sendOperation {
+	if j.sends() && len(j.commands) == 1 {
 		return m.operationQuestion(j.commands[0])
 	}
 	text := fmt.Sprintf("Make these %d changes?", len(j.commands))
@@ -171,9 +213,9 @@ func (m *model) question() string {
 }
 
 func (m *model) operationQuestion(cmd Command) string {
-	text := fmt.Sprintf("Send %q to %s?", cmd.Label, m.targetName(cmd.Rows))
+	text := fmt.Sprintf("Send %q to %s?", cmd.Label, quote(cmd.Rows, "device"))
 	if strings.HasPrefix(cmd.Label, "$ ") {
-		text = fmt.Sprintf("Run this shell command on %s?", m.targetName(cmd.Rows))
+		text = fmt.Sprintf("Run this shell command on %s?", quote(cmd.Rows, "device"))
 	}
 	if m.session.Dry {
 		text += " (dry run)"
@@ -193,10 +235,7 @@ func (m *model) confirmDetails(cmd Command, width int) []string {
 	}
 	if cmd.Kind == sendOperation {
 		if len(cmd.Rows) > 1 {
-			lines = append(lines, "")
-			for _, line := range wrap(titles(cmd.Rows), max(6, width-6)) {
-				lines = append(lines, "    "+line)
-			}
+			lines = append(append(lines, ""), m.rowLines(cmd.Rows, width, "    ")...)
 		}
 		lines = append(lines, m.warnings(m.operationWarnings(cmd.Rows, operationFragment(object(cmd.Body))), width)...)
 	}
@@ -213,7 +252,7 @@ func (m *model) confirmDetails(cmd Command, width int) []string {
 func (m *model) confirmLines(width int) []string {
 	t, j := m.theme, m.proposed
 	var lines []string
-	if kind := j.commands[0].Kind; kind == editDoc || kind == sendOperation {
+	if kind := j.commands[0].Kind; kind == editDoc || (kind == sendOperation && len(j.commands) == 1) {
 		return append(m.confirmDetails(j.commands[0], width), m.warnings(slices.DeleteFunc(
 			[]string{m.ownUserWarning(j.commands)}, func(s string) bool { return s == "" }), width)...)
 	}
@@ -224,12 +263,33 @@ func (m *model) confirmLines(width int) []string {
 		if len(j.commands) > 1 {
 			lines = append(lines, "  "+m.changeIcon(cmd)+" "+bold.Render(cmd.Sentence()))
 		}
-		for _, line := range wrap(titles(cmd.Rows), max(6, width-6)) {
-			lines = append(lines, "    "+line)
+		if len(cmd.Preview) > 0 {
+			lines = append(append(lines, m.previewLines(cmd.Preview, width)...), "")
+		}
+		if len(cmd.Rows) > 1 || len(j.commands) > 1 || cmd.Kind != doAction {
+			lines = append(lines, m.rowLines(cmd.Rows, width, "    ")...)
+		}
+		for _, fact := range cmd.Facts {
+			for n, line := range wrap(clean(fact[1]), max(6, width-24)) {
+				if n > 0 {
+					fact[0] = ""
+				}
+				lines = append(lines, "    "+fg(t.subtle).Render(pad(fact[0], 16))+"  "+line)
+			}
+		}
+		if cmd.Kind == doAction && len(cmd.Rows) == 1 && !cmd.New && len(j.commands) == 1 {
+			lines = append(lines, "    "+fg(t.subtle).Render(cmd.List.noun()+" "+clean(cmd.Rows[0].ID)))
+		}
+		if cmd.Warn != "" {
+			lines = append(lines, m.warnings([]string{cmd.Warn}, width)...)
 		}
 		if m.showCommands {
+			lines = append(lines, "")
 			lines = append(lines, m.commandLines(cmd, width)...)
 		}
+	}
+	if want := j.mustType(); want != "" {
+		lines = append(lines, "", "  Type "+bold.Render(want)+" to delete them: "+bold.Render(m.typed)+fg(t.accent).Render("▏"))
 	}
 	if text := m.ownUserWarning(j.commands); text != "" {
 		lines = append(lines, "")
@@ -241,7 +301,7 @@ func (m *model) confirmLines(width int) []string {
 }
 
 func (m *model) changeIcon(cmd Command) string {
-	if cmd.Kind == disableUser || cmd.removes() {
+	if cmd.Kind == disableUser || cmd.removes() || cmd.Sign == symRemove {
 		return fg(m.theme.bad).Bold(true).Render(symRemove)
 	}
 	return fg(m.theme.good).Bold(true).Render(symAdd)
@@ -263,9 +323,27 @@ func (m *model) confirmButtons(x, y, width int) string {
 		cancel = lipgloss.NewStyle().Background(t.subtle).Foreground(t.onFocus).Bold(true).Render("  Cancel esc  ")
 		apply = lipgloss.NewStyle().Background(t.chip).Foreground(t.accent).Bold(true).Render("  Apply y  ")
 	}
+	if want := m.proposed.mustType(); want != "" {
+		apply = lipgloss.NewStyle().Background(t.chip).Foreground(t.subtle).Render("  Delete ⏎  ")
+		if m.typed == want {
+			apply = lipgloss.NewStyle().Background(t.bad).Foreground(t.onAccent).Bold(true).Render("  Delete ⏎  ")
+		}
+	}
+	return m.buttonLine(x, y, width, cancel, apply, "y")
+}
+
+func (m *model) formButtons(x, y, width int) string {
+	label := "Next"
+	if m.form.button != "" {
+		label = m.form.button
+	}
+	return m.buttonLine(x, y, width, m.button("Cancel esc", false), m.button(label+" ⏎", true), "enter")
+}
+
+func (m *model) buttonLine(x, y, width int, cancel, apply, key string) string {
 	line := strings.Repeat(" ", max(1, width-ansi.StringWidth(cancel)-ansi.StringWidth(apply)-3)) + cancel + " " + apply
 	end := ansi.StringWidth(line)
-	m.zone(x+end-ansi.StringWidth(apply), y, ansi.StringWidth(apply), 1, m.press("y"))
+	m.zone(x+end-ansi.StringWidth(apply), y, ansi.StringWidth(apply), 1, m.press(key))
 	m.zone(x+end-ansi.StringWidth(apply)-1-ansi.StringWidth(cancel), y, ansi.StringWidth(cancel), 1, m.press("esc"))
 	return line
 }
@@ -319,7 +397,7 @@ func (m *model) changesLines(width int) []string {
 				if cmd.Kind == sendOperation {
 					what = "Not sent: "
 				}
-				add("    ", lipgloss.NewStyle(), what+titles(failed))
+				add("    ", lipgloss.NewStyle(), what+strings.Join(m.rowLines(failed, 1<<20, ""), ""))
 			}
 			if n < len(j.errs) && j.errs[n] != nil {
 				for text := range strings.SplitSeq(j.errs[n].Error(), "\n") {
@@ -345,25 +423,33 @@ func (m *model) changesLines(width int) []string {
 func (m *model) helpLines() []string {
 	t := m.theme
 	var lines []string
-	for _, line := range [][2]string{
+	help := [][2]string{
 		{"", "Lists"},
-		{"1 to 5", "users, device users, devices, groups, tenants"},
-		{"/", "search"},
-		{"f", "only one group or application"},
+		{":", "go to a list: type a part of its name"},
+		{"1 to 4", "devices, repository, users, tenant"},
+		{"tab  ← →", "next list"},
+		{"/  f", "search, filter"},
+		{"enter", "open: the page, or what is in it"},
 		{"v", "JSON of the row"},
-		{"space  a", "select a row, all shown rows"},
-		{"esc", "clear the search, the group, the selection"},
+		{"esc", "clear the search and the selection, go back"},
 		{"r", "reload"},
+		{"", "Selection"},
+		{"space", "select a row"},
+		{"a  A", "select all shown rows, all matches on the server"},
 		{"", "Changes"},
-		{"g  enter", "edit groups or applications"},
-		{"e  d", "enable, disable users"},
-		{"e", "edit the JSON in your editor (not in user lists)"},
+		{"x", "everything which can be done with the selection"},
+	}
+	for _, a := range actionsOf(m.list) {
+		if a.key != "" && a.key != "v" {
+			help = append(help, [2]string{a.key, a.label})
+		}
+	}
+	help = append(help, [][2]string{
 		{"u", "undo the last change"},
 		{"c", "changes, errors and commands"},
-		{"", "Devices"},
-		{"enter", "page of the device, devices of the group"},
-		{"s", "send a shell command"},
-		{"o", "send a restart or your own operation"},
+		{"", "Page of a device"},
+		{"tab  1 to 8", "sections"},
+		{"L", "the section as a list, to select several"},
 		{"", "JSON"},
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
 		{"-  +", "hide the property, show only this one"},
@@ -376,7 +462,8 @@ func (m *model) helpLines() []string {
 		{symOn + "  " + symOff, "enabled or available, or not"},
 		{symYes + "  " + symSome, "all or some of the selected rows have it"},
 		{symAdd + "  " + symRemove, "will be added, removed"},
-	} {
+	}...)
+	for _, line := range help {
 		if line[0] == "" {
 			if len(lines) > 0 {
 				lines = append(lines, "")
@@ -384,7 +471,7 @@ func (m *model) helpLines() []string {
 			lines = append(lines, "  "+bold.Render(line[1]))
 			continue
 		}
-		lines = append(lines, "  "+fg(t.accent).Render(pad(line[0], 10))+" "+line[1])
+		lines = append(lines, "  "+fg(t.accent).Render(pad(line[0], 11))+" "+line[1])
 	}
 	return append(lines, "", "  "+fg(t.subtle).Render("Without a selection, the row at the cursor is used."),
 		"  "+fg(t.subtle).Render("The mouse works too."))

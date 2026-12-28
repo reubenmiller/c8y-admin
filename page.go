@@ -26,14 +26,20 @@ type page struct {
 	all       []Row
 	titleWide int
 	nameWide  int
+	wide      []int // of the columns after the title
+	static    bool  // the rows are not from the server, e.g. the software of a device
+	old       bool  // something was changed which can be in this list
+	loadedAt  time.Time
 	groups    []Group
 	member    map[string][]string
 	memberErr map[string]error
 	reading   map[string]bool
 
 	search  string
-	only    *Group          // show only the rows in this group
-	onlyIDs map[string]bool // nil while loading
+	filter  map[string]string // the values which are not the usual ones are shown
+	picked  *Group            // the group which the filter has
+	only    *Group            // show only the rows in this group
+	onlyIDs map[string]bool   // nil while loading
 	shown   []Row
 	cursor  int
 	offset  int
@@ -49,7 +55,7 @@ type page struct {
 
 type (
 	rowsMsg struct {
-		list list
+		page *page
 		gen  int
 		rows []Row
 		err  error
@@ -59,7 +65,7 @@ type (
 	}
 	// searchMsg comes when the user stopped typing for a moment
 	searchMsg struct {
-		list  list
+		page  *page
 		typed int
 	}
 	// onlyMsg has the rows in the group of the filter
@@ -85,44 +91,24 @@ type (
 )
 
 func newPage(l list, backend Backend) *page {
-	return &page{list: l, backend: backend, member: map[string][]string{}, memberErr: map[string]error{},
+	return &page{list: l, backend: backend, filter: l.spec().usualFilter(), member: map[string][]string{}, memberErr: map[string]error{},
 		reading: map[string]bool{}, marked: map[string]Row{}, delay: 250 * time.Millisecond}
 }
 
-func (p *page) title() string {
-	return map[list]string{usersList: "Users", deviceUsersList: "Device users", devicesList: "Devices",
-		deviceGroupsList: "Device groups", tenantsList: "Tenants"}[p.list]
+func (s *listSpec) usualFilter() map[string]string {
+	values := map[string]string{}
+	for _, f := range s.filter {
+		values[f.name] = f.value
+	}
+	return values
 }
+
+func (p *page) title() string { return p.list.spec().title }
 
 // rowNoun and groupNoun are what the list shows
 func (p *page) rowNoun() string { return p.list.noun() }
 
-func (l list) noun() string {
-	switch l {
-	case tenantsList:
-		return "tenant"
-	case devicesList:
-		return "device"
-	case deviceGroupsList:
-		return "device group"
-	}
-	return "user"
-}
-
-func (p *page) groupNoun() string {
-	if p.list == tenantsList {
-		return "application"
-	}
-	return "group"
-}
-
-// rowState is the state of one row as text. It is empty if there is none
-func (p *page) rowState(row Row) string {
-	if p.list.remote() {
-		return row.State
-	}
-	return p.stateName(row.On)
-}
+func (p *page) groupNoun() string { return p.list.spec().in }
 
 func (p *page) stateName(on bool) string {
 	switch {
@@ -138,22 +124,27 @@ func (p *page) stateName(on bool) string {
 
 // load reads the rows and groups again. The known memberships are kept
 func (p *page) load() tea.Cmd {
+	if p.static {
+		return nil
+	}
 	p.gen++
+	p.old = false
 	p.loading, p.loadErr = true, nil
 	p.reading = map[string]bool{}
 	p.memberErr = map[string]error{}
 	gen, l, backend := p.gen, p.list, p.backend
 	if l.remote() {
 		// as many as before, so the cursor and the position stay
-		size := min(2000, max(findSize, (len(p.all)+findSize-1)/findSize*findSize))
+		one := l.pageSize()
+		size := min(2000, max(one, (len(p.all)+one-1)/one*one))
 		if p.searching {
-			size = findSize
+			size = one
 		}
-		p.nextPage = size/findSize + 1
+		p.nextPage = size/one + 1
 		return p.find(1, size)
 	}
 	return tea.Batch(
-		func() tea.Msg { rows, err := backend.Rows(l); return rowsMsg{list: l, gen: gen, rows: rows, err: err} },
+		func() tea.Msg { rows, err := backend.Rows(l); return rowsMsg{page: p, gen: gen, rows: rows, err: err} },
 		func() tea.Msg { groups, err := backend.Groups(l); return groupsMsg{l, gen, groups, err} },
 		p.loadOnly(),
 	)
@@ -169,23 +160,39 @@ func (p *page) stale() bool {
 func (p *page) find(number, size int) tea.Cmd {
 	p.loading = true
 	gen, backend := p.gen, p.backend
-	q := Query{List: p.list, Text: p.search, Page: number, Size: size}
-	if p.only != nil {
-		q.In = p.only.ID
-	}
+	q := p.query(number, size)
 	return func() tea.Msg {
 		rows, more, err := backend.Find(q)
-		return rowsMsg{list: q.List, gen: gen, rows: rows, err: err, next: number > 1, more: more, text: q.Text}
+		return rowsMsg{page: p, gen: gen, rows: rows, err: err, next: number > 1, more: more, text: q.Text}
 	}
+}
+
+func (p *page) query(number, size int) Query {
+	q := Query{List: p.list, Page: number, Size: size, Filter: p.filter}
+	if p.list.searches() {
+		q.Text = p.search
+	}
+	if p.only != nil {
+		q.In, q.InFlag, q.Expr = p.only.ID, p.only.Flag, p.only.Query
+	}
+	return q
+}
+
+// searchLimit is the number of rows which are read for a search which the server can't do
+const searchLimit = 2000
+
+// limited is true if a search stopped before all rows were read
+func (p *page) limited() bool {
+	return p.more && p.search != "" && !p.list.searches() && len(p.all) >= searchLimit
 }
 
 // findMore reads the next page when the end of the known rows is near
 func (p *page) findMore(rows int) tea.Cmd {
-	if !p.more || p.loading || p.searching || p.loadErr != nil || p.offset+2*rows < len(p.shown) {
+	if !p.more || p.loading || p.searching || p.loadErr != nil || p.limited() || p.offset+2*rows < len(p.shown) {
 		return nil
 	}
 	p.nextPage++
-	return p.find(p.nextPage-1, findSize)
+	return p.find(p.nextPage-1, p.list.pageSize())
 }
 
 // addRows appends the next page. A row can be there twice if the list changed on the server
@@ -244,15 +251,21 @@ func (p *page) showOnly(group *Group) tea.Cmd {
 func (p *page) setRows(rows []Row) {
 	p.all, p.loaded = rows, true
 	p.titleWide, p.nameWide = 0, 0
+	p.wide = make([]int, len(p.list.spec().cols))
 	exists := map[string]bool{}
 	for _, row := range rows {
 		exists[row.ID] = true
 		p.titleWide = max(p.titleWide, ansi.StringWidth(row.Title))
 		p.nameWide = max(p.nameWide, ansi.StringWidth(row.Name))
+		for i, cell := range row.Cells {
+			if i < len(p.wide) {
+				p.wide[i] = max(p.wide[i], ansi.StringWidth(cell))
+			}
+		}
 	}
 	for id := range p.marked {
-		// a remote list only has the rows of the search
-		if !exists[id] && !p.list.remote() {
+		// a list can have only the rows of the search
+		if !exists[id] && (!p.list.remote() || (!p.more && !p.list.searches())) {
 			delete(p.marked, id)
 		}
 	}
@@ -269,13 +282,13 @@ func (p *page) setSearch(text string) tea.Cmd {
 		return nil
 	}
 	p.search = text
-	if !p.list.remote() {
+	if !p.list.searches() || p.static {
 		p.applyFilter()
 		return nil
 	}
 	p.typed++
 	p.searching = true
-	msg := searchMsg{p.list, p.typed}
+	msg := searchMsg{p, p.typed}
 	return tea.Tick(p.delay, func(time.Time) tea.Msg { return msg })
 }
 
@@ -288,16 +301,20 @@ func (p *page) applyFilter() {
 	}
 	words := strings.Fields(strings.ToLower(p.search))
 	p.shown, p.cursor = nil, 0
-	if p.list.remote() {
+	if p.list.searches() && !p.static {
 		p.shown = p.all
 		p.cursor = max(0, slices.IndexFunc(p.shown, func(row Row) bool { return row.ID == current }))
 		return
 	}
 	for _, row := range p.all {
-		if p.only != nil && !p.onlyIDs[row.ID] {
+		if p.only != nil && !p.list.remote() && !p.onlyIDs[row.ID] {
 			continue
 		}
-		text := strings.ToLower(strings.Join([]string{row.Title, row.Name, row.Extra, p.stateName(row.On)}, "\n"))
+		state := row.State
+		if !p.list.remote() {
+			state = p.stateName(row.On)
+		}
+		text := strings.ToLower(strings.Join(append([]string{row.Title, row.Name, row.Extra, state, row.ID}, row.Cells...), "\n"))
 		if slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(text, word) }) {
 			continue
 		}

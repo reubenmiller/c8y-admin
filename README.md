@@ -2,16 +2,26 @@
 
 A trial for [docs/proposals/tui.md](../../docs/proposals/tui.md): is a k9s-like screen quicker than typing commands or using the web UI? It may be thrown away.
 
-It has five lists:
+It covers what is used most in Device management and Administration of the web UI:
 
-- **Users** and **device users**: change their groups, enable and disable them.
-- **Devices**: a page with details, alarms and operations, and shell commands, restarts and other operations for one or many devices.
-- **Device groups**: show the devices of a group.
-- **Tenants**: subscribe and unsubscribe applications. This needs the management tenant or an enterprise tenant.
+| Area | Lists | What you can do |
+|---|---|---|
+| Devices | devices | shell command, restart, install and remove software, firmware, configuration, device profile, your own operation, add to a group, availability interval, edit, delete |
+| | groups, smart groups | open their devices, create, edit, delete, send a bulk operation to a group, save the filter of the devices as a smart group |
+| | alarms, events | acknowledge, clear, set active again, change the severity, delete events |
+| | operations, bulk operations | cancel, send again, see the progress |
+| | registration | register several devices at once, accept, delete |
+| Repository | software, firmware and their versions, configuration, device profiles, files | create, upload, edit, delete |
+| Users | users, device users | create, change groups, enable, disable, reset the password, delete |
+| | roles (global) | create, add and remove permissions, delete |
+| Tenant | applications | subscribe microservices to this tenant, delete |
+| | tenants | create, applications, suspend, activate, delete. This needs the management tenant or an enterprise tenant |
+| | options, retention rules, certificates, features | create, change, enable, disable, delete |
+| | audit log | search and filter |
 
-The JSON of all of them can be shown, and edited in your own editor.
+Everything works for one row or many. The JSON of all rows can be shown, and most of it edited in your own editor, also for several devices at once.
 
-The panel at the right shows the details of the row at the cursor, or of all selected rows. Changes run in the background, so you can go on meanwhile, and `u` takes the last one back.
+The panel at the right shows the details of the row at the cursor, or of all selected rows. Changes run in the background, so you can go on meanwhile, and `u` takes the last one back where that is possible.
 
 ## Try it with sample data
 
@@ -22,9 +32,10 @@ extensions/c8y-admin/demo.sh
 This needs Go and no tenant. It builds c8y and the fake server of this checkout, creates 200 users, 250 devices and 24 tenants, and opens the screen in a temporary home folder. Your sessions, settings and extensions are not used. Everything is deleted at the end.
 
 - Each request waits 100 ms, to feel like a tenant. Change it with `--delay 300ms` or `--delay 0`.
-- `--mode prod` starts it read-only. `--mode qual` does not allow removing users from groups.
+- `--mode prod` starts it read-only. `--mode qual` does not allow deleting anything, or removing users from groups.
+- `--list alarms` opens another list first.
 - `--users 2000` and `--devices 1000` create more.
-- The devices are simulated. They answer `echo`, `hostname`, `uname`, `uptime`, `date`, `df`, `free`, `ls` and `ps` with fixed texts, and nothing runs on your computer. Devices which are not available never answer.
+- The devices are simulated. They install software and firmware in their JSON, and answer `echo`, `hostname`, `uname`, `uptime`, `date`, `df`, `free`, `ls` and `ps` with fixed texts, and nothing runs on your computer. Devices which are not available never answer.
 
 ## Use it with your own session
 
@@ -38,7 +49,7 @@ cd extensions/c8y-admin && GOWORK=off go build -o bin/c8y-admin . && c8y extensi
 c8y --sessionMode prod admin
 ```
 
-This starts it read-only. Without `--sessionMode prod` it uses the mode of the session. The installed extension points to this folder, so build again after a change. To remove it:
+This starts it read-only, and `c8y admin alarms` opens a list directly. Without `--sessionMode prod` it uses the mode of the session. The installed extension points to this folder, so build again after a change. To remove it:
 
 ```bash
 c8y extensions delete admin
@@ -48,30 +59,46 @@ c8y extensions delete admin
 
 | Key | |
 |---|---|
-| `1` to `5` | users, device users, devices, device groups, tenants. Each list keeps its search and selection |
-| `/` | search by name, email, domain or state, e.g. `/disabled`. Devices and groups by name, type, serial number or ID. Enter keeps the search, escape clears it |
-| `f` | show only the users in one group, or the tenants with one application |
-| `space`, `a` | select a row, select all shown rows |
-| `g` or enter | edit the groups or applications in the panel |
-| `e`, `d` | enable, disable |
+| `x` | everything which can be done with the row or the selection. Type to filter, enter to choose |
+| `:` | go to a list: type a part of its name |
+| `1` to `4` | devices, repository, users, tenant. Each opens the list you used last |
+| `tab`, `←`, `→` | next and previous list |
+| `/` | search. Enter keeps it, escape clears it |
+| `f` | filter, e.g. alarms by severity, or users by group |
+| enter | open the row: the page of a device, the devices of a group, the versions of a software, the permissions of a role |
+| `space`, `a`, `A` | select a row, all loaded rows, all matches on the server |
+| `e` | edit the JSON or the value. For users, applications, certificates and features: enable |
+| `n` | new |
+| `D` | delete |
+| `v` | show the JSON |
 | `u` | undo the last change. Again for the one before |
 | `c` | the changes of this session with their errors. `r` tries again, `x` stops, `c` shows the c8y commands |
 | `r` | reload |
-| `?`, `q` | help, quit |
+| `?`, `q` | help for this list, quit |
 
-Without a selection, the row at the cursor is used.
+Without a selection, the row at the cursor is used. The most important keys of a list are at the bottom, and the menu of `x` shows the key of each action:
 
-For devices and device groups:
-
-| Key | |
+| List | Keys |
 |---|---|
-| enter | the page of a device, or the devices of a group |
-| `s` | send a shell command |
-| `o` | send a shell command, a restart or your own JSON |
-| `e` | edit the JSON |
-| `v` | show the JSON. This works in all lists, and `e` edits it from there |
+| Devices | `s` shell command, `o` operation, `+` add to a group, `-` remove from a group |
+| Groups | `o` bulk operation |
+| Alarms | `m` acknowledge, `l` clear, `g` go to the device |
+| Operations | `l` cancel, `t` send again, `g` go to the device |
+| Registration | `m` accept |
+| Users | `g` groups, `e` enable, `d` disable |
+| Tenants | `g` applications |
 
-On the page of a device, `tab` or `1` to `4` go to another part, and enter shows a whole alarm or operation with its output.
+On the page of a device, `tab` or `1` to `8` go to another part, enter shows a whole entry, and `L` opens the part as a list where you can select.
+
+### Many rows at once
+
+- Select with `a` or `A`, then choose an action. `A` reads up to 10,000 rows, with the search and the filter which are set.
+- A change runs in parts of 50 rows. The line at the bottom shows how far it is, and you can go on working or stop it with `c` and `x`.
+- If something fails, the rows are read again to find out which ones. `c` shows them, and `r` tries only those again.
+- Rows which have the value already are left out, e.g. alarms which are acknowledged.
+- `e` with several devices opens only the JSON which is the same in all of them. What you change is sent to each one.
+- To delete 10 or more rows, you must type their number.
+- For more devices than you want to wait for, use `o` on a group: the server sends a bulk operation, also when the screen is closed.
 
 ### Read JSON
 
@@ -113,6 +140,8 @@ The result opens when the operations are sent, and is updated for up to 10 minut
 
 The dialog warns if a device is not available, or does not list the operation as supported.
 
+On a group, `o` creates a bulk operation. It asks when to start, and how long to wait between two devices.
+
 In the panel, type to filter, `space` to add or remove, and enter to review. Escape goes back one step: the filter, the chosen changes, then the list.
 
 Each change is shown in a dialog first. `y` makes it, escape and enter cancel, and `c` shows the c8y commands. If the commands were left on, they are also printed when the screen is closed.
@@ -129,7 +158,7 @@ The colors follow a dark or light terminal. With less than 96 columns, the panel
 - The changes run through c8y, so the session mode and the activity log apply. The commands have `--force`, as the screen has asked already.
 - If you set `defaults.confirm`, c8y always asks by itself. This is not possible inside the screen, so each change fails with a message.
 - Everything is read again after a change, and compared with what was asked for. What was not changed is shown as an error, also when c8y stopped after 10 errors.
-- Undo only takes back what was really changed. For JSON, it shows the differences first, like an edit.
+- Undo only takes back what was really changed. For JSON, it shows the differences first, like an edit. What was created, deleted or sent can't be undone.
 - Keys which are pressed while the server searches for devices wait for the result, so they are never for a device of the last search.
 - The own applications of a tenant are not shown, as they are not subscriptions.
 
@@ -137,13 +166,13 @@ The colors follow a dark or light terminal. With less than 96 columns, the panel
 
 - One request for each user is needed for the groups, so only the visible rows and the next page are loaded. The search does not find groups for this reason. Use `f`.
 - `f` for an application asks every tenant, as there is no single request for it.
-- Changes of groups and applications are made for one user or tenant after the other. Enabling and disabling uses 5 workers, unless you set your own number.
-- Devices are sorted by name and read 100 at a time, as there can be many thousands. `a` only selects the ones which are loaded.
+- Changes of groups, permissions and applications are made one after the other. Others use 5 workers, unless you set your own number.
+- Long lists are read 100 at a time. The search of alarms, events, operations and the audit log only looks at the newest 2000, as the server can't search their text. Their filter looks at all.
 - A device group shows its own devices, not the ones of its subgroups.
-- The page of a device shows the operations of the last 30 days, at most 50.
-- Devices can't be created, deleted or moved between groups here.
+- The page of a device shows the alarms and operations of the last 30 days, at most 50. The measurements are the newest 500, and there is no chart to zoom.
+- Not here, though the web UI has it: dashboards, smart rules, the map, child devices as a tree, remote access, log files, starting and stopping services, inventory roles and single sign-on. c8y has commands for some of them.
 - The fake server can't search in several fields at once, and accepts invalid queries. The proxy of the demo does the search and rejects invalid queries, following the API documentation.
-- The fake server does not store which tenant has which application. The proxy of the demo does it, so this part was tested against our own idea of the API, not against the one of Cumulocity.
+- The fake server does not store which tenant has which application, does not count alarms, and does not run bulk operations. The proxy of the demo does it, so these parts were tested against our own idea of the API, not against the one of Cumulocity.
 - It was not tried with a tenant, on Windows, or with more than a few hundred users and devices.
 
 ## Tests

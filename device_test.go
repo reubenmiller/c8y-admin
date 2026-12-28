@@ -36,7 +36,7 @@ func startDevices(t *testing.T, mode string) (*fakeBackend, *model) {
 	m := start(b, mode)
 	now := time.Date(2026, 12, 28, 10, 30, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
-	press(m, "3")
+	press(m, "1")
 	return b, m
 }
 
@@ -92,12 +92,14 @@ func TestDevicesAreSearchedOnTheServer(t *testing.T) {
 	// the marked device is still the one to change, though it is not in the list
 	press(m, "s")
 	wantText(t, m, "Shell command on Pump 1")
-	press(m, "esc esc 4")
-	wantText(t, m, "Device groups 2", "Berlin", "DeviceGroup")
+	press(m, "esc esc tab")
+	wantText(t, m, "Groups 2", "Berlin", "DeviceGroup")
 	press(m, "enter")
 	wantText(t, m, "group Berlin ✕", "Pump 1", "Valve 3")
 	lacksText(t, m, "Pump 2")
-	press(m, "esc")
+	press(m, "esc") // back to the groups
+	wantText(t, m, "Groups 2", "▌  · Berlin")
+	press(m, "shift+tab")
 	wantText(t, m, "Pump 2")
 	b.noFind = errors.New("no access")
 	press(m, "r")
@@ -154,7 +156,7 @@ func TestKeysWaitForTheSearch(t *testing.T) {
 	_ = send(m, "/")
 	_ = send(m, "v")
 	search = send(m, "enter")
-	for _, key := range []string{"enter", "4", "/", "q", "1"} {
+	for _, key := range []string{"enter", "8", "/", "q", "1"} {
 		_ = send(m, key)
 	}
 	drain(m, search)
@@ -190,7 +192,7 @@ func TestDevicePage(t *testing.T) {
 	wantText(t, m, `text: "Too hot"`)
 	press(m, "esc tab enter")
 	wantText(t, m, "Output", "    one", "    two")
-	press(m, "esc tab end")
+	press(m, "esc 8 end")
 	wantText(t, m, `big: 12345678901234567`)
 	press(m, "esc")
 	wantText(t, m, "╭─ Devices")
@@ -293,11 +295,11 @@ func TestEditProblems(t *testing.T) {
 func TestEditGroupAndUser(t *testing.T) {
 	b, m := startDevices(t, "dev")
 	editor(m, replace("3", "4"))
-	press(m, "4 e y")
+	press(m, "tab e y")
 	wantRan(t, b, `inventory update --id 900 --data {"floor":4} --force`)
 	b.ran = nil
 	seen := editor(m, replace("true", "false"))
-	press(m, "1 v")
+	press(m, "3 v")
 	wantText(t, m, `userName: "adoe"`)
 	press(m, "e")
 	if strings.Contains((*seen)[0], "roles") || strings.Contains((*seen)[0], "userName") {
@@ -353,7 +355,7 @@ func TestOwnOperation(t *testing.T) {
 	b, m := startDevices(t, "dev")
 	b.operations["op101"] = `{"status":"SUCCESSFUL"}`
 	editor(m, func(string) string { return `{"description":"Hi","deviceId":"5","c8y_Own":{"a":1.0}}` })
-	press(m, "o down down enter")
+	press(m, "o o w n enter")
 	wantText(t, m, "can't be used", "deviceId")
 	editor(m, func(string) string { return `{"description":"Hi","c8y_Own":{"a":1.0}}` })
 	press(m, "e")
@@ -390,7 +392,7 @@ func TestReadOnlyDevices(t *testing.T) {
 		wantText(t, m, "Read-only session (mode prod)")
 		press(m, "esc")
 	}
-	press(m, "enter 4")
+	press(m, "enter 8")
 	wantText(t, m, `name: "Pump 1"`)
 	wantRan(t, b)
 }

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/tidwall/gjson"
+	"golang.org/x/sync/errgroup"
 )
 
 type jobState int
@@ -32,6 +36,15 @@ type job struct {
 	undone   bool
 	retried  bool
 
+	// the command which runs is done in parts
+	done    int      // rows of the parts which are finished
+	failed  []string // messages of the parts
+	outputs []string // of each command
+	doubt   []Row    // rows of failed parts, and the ones which were not started
+	checked bool
+	verify  bool            // the rows in doubt are read
+	still   map[string]bool // rows which are not as wanted
+
 	// a change of the JSON
 	conflicts []string // fields which somebody else changed meanwhile
 	after     []byte   // the JSON after the change
@@ -49,6 +62,12 @@ type (
 		output string
 		err    error
 	}
+	// verifiedMsg has the rows which are not as they should be
+	verifiedMsg struct {
+		job  *job
+		open map[string]bool
+		err  error
+	}
 	// afterMsg has the JSON after a change
 	afterMsg struct {
 		job *job
@@ -62,7 +81,7 @@ func (j *job) finished() bool { return j.state == jobDone || j.state == jobFaile
 // notDone returns the rows of a command which were not changed
 func (j *job) notDone(cmd Command) []Row {
 	for _, open := range j.open {
-		if open.Kind == cmd.Kind && open.Group.ID == cmd.Group.ID {
+		if open.Kind == cmd.Kind && open.Group.ID == cmd.Group.ID && slices.Equal(open.Do, cmd.Do) && open.Label == cmd.Label {
 			return open.Rows
 		}
 	}
@@ -78,6 +97,26 @@ func (j *job) changedMembers() []Row {
 		}
 	}
 	return rows
+}
+
+// sends is true if the job creates operations
+func (j *job) sends() bool { return j.commands[0].Kind == sendOperation }
+
+// final is true if the job can't be taken back
+func (j *job) final() bool {
+	return !slices.ContainsFunc(j.commands, func(c Command) bool {
+		return c.Kind != sendOperation && (c.Kind != doAction || len(c.Back) > 0)
+	})
+}
+
+func (j *job) size() (done, all int) {
+	for i, cmd := range j.commands {
+		if i < len(j.errs) {
+			done += len(cmd.Rows)
+		}
+		all += len(cmd.Rows)
+	}
+	return done + j.done, all
 }
 
 func (j *job) sentence() string { return j.join(Command.Sentence) }
@@ -141,24 +180,58 @@ func (m *model) nextJob() tea.Cmd {
 }
 
 func (m *model) runStep(j *job) tea.Cmd {
-	cmd, backend := j.commands[len(j.errs)], m.backend
+	cmd, backend := j.commands[len(j.errs)].chunk(j.done), m.backend
+	if j.done == 0 {
+		j.outputs = append(j.outputs, "")
+	}
 	return func() tea.Msg { output, err := backend.Run(cmd.Args(), cmd.Stdin()); return doneMsg{output, err} }
 }
 
 func (m *model) commandDone(msg doneMsg) tea.Cmd {
 	j := m.current()
-	j.errs = append(j.errs, msg.err)
+	whole := j.commands[len(j.errs)]
+	part := whole.chunk(j.done)
+	j.outputs[len(j.errs)] += msg.output
+	if msg.err != nil {
+		for _, line := range strings.Split(msg.err.Error(), "\n") {
+			if len(j.failed) < 20 && !slices.Contains(j.failed, line) {
+				j.failed = append(j.failed, line)
+			}
+		}
+		if !whole.New || len(part.Rows) == 1 {
+			j.doubt = append(j.doubt, part.Rows...)
+		} else {
+			// c8y prints what it created
+			j.doubt = append(j.doubt, notCreated(part.Rows, msg.output)...)
+		}
+	}
+	j.done += max(1, len(part.Rows))
+	rest := whole.Rows[min(j.done, len(whole.Rows)):]
+	if len(rest) > 0 && !j.stop && whole.Kind != editDoc {
+		return m.runStep(j)
+	}
+	if whole.Kind != editDoc && len(rest) > 0 {
+		j.doubt = append(j.doubt, rest...)
+		j.failed = append(j.failed, fmt.Sprintf("Stopped before %s", plural(len(rest), whole.noun())))
+	}
+	var err error
+	if len(j.failed) > 0 {
+		err = errors.New(strings.Join(j.failed, "\n"))
+	}
+	j.errs = append(j.errs, err)
+	j.done, j.failed = 0, nil
 	if len(j.errs) < len(j.commands) && !j.stop {
 		return m.runStep(j)
 	}
 	if m.quitting {
 		return tea.Quit
 	}
-	if j.commands[0].Kind == sendOperation {
-		return m.operationsSent(j, msg.output)
+	if j.sends() {
+		return m.operationsSent(j)
 	}
 	j.state = jobChecking
 	p := m.pages[j.list]
+	m.othersOld(j.list)
 	for _, cmd := range j.commands {
 		for _, row := range cmd.Rows {
 			m.outdated(j.list, row.ID)
@@ -171,7 +244,89 @@ func (m *model) commandDone(msg doneMsg) tea.Cmd {
 	for _, row := range j.changedMembers() {
 		delete(p.member, row.ID)
 	}
+	if j.commands[0].Kind == doAction {
+		return tea.Batch(p.load(), m.verify(j))
+	}
 	return p.load()
+}
+
+func without(rows, others []Row) []Row {
+	ids := map[string]bool{}
+	for _, row := range others {
+		ids[row.ID] = true
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row Row) bool { return ids[row.ID] })
+}
+
+// back returns the commands which take the change of these rows back
+func (c Command) back(rows []Row) []Command {
+	var found []Command
+	for _, back := range c.Back {
+		if back.Rows = without(back.Rows, without(back.Rows, rows)); len(back.Rows) > 0 {
+			found = append(found, back)
+		}
+	}
+	return found
+}
+
+// othersOld lets the other lists be read again when they are shown, as a change can have effects
+// there, e.g. the alarms of a deleted device
+func (m *model) othersOld(l list) {
+	for _, p := range m.pages {
+		if p.list != l {
+			p.old = p.loaded
+		}
+	}
+}
+
+// notCreated returns the rows which are not in the output of c8y
+func notCreated(rows []Row, output string) []Row {
+	made := map[string]bool{}
+	for line := range strings.Lines(output) {
+		for _, name := range []string{"id", "name", "userName", "key"} {
+			made[gjson.Get(line, name).String()] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row Row) bool { return made[row.ID] })
+}
+
+// verify reads the rows of a failed command, to see which of them were changed
+func (m *model) verify(j *job) tea.Cmd {
+	doubt, backend := j.doubt, m.backend
+	want := func(row Row) func([]byte, bool) bool {
+		for _, cmd := range j.commands {
+			if slices.ContainsFunc(cmd.Rows, func(r Row) bool { return r.ID == row.ID }) && !cmd.New {
+				return cmd.Want
+			}
+		}
+		return nil
+	}
+	return func() tea.Msg {
+		msg := verifiedMsg{job: j, open: map[string]bool{}}
+		var mu sync.Mutex
+		var tasks errgroup.Group
+		tasks.SetLimit(maxReads)
+		for _, row := range doubt {
+			tasks.Go(func() error {
+				open, err := true, error(nil)
+				if check := want(row); check != nil {
+					var doc []byte
+					doc, err = backend.Doc(j.list, row.ID)
+					if gone := errors.Is(err, errGone); gone || err == nil {
+						open, err = !check(doc, !gone), nil
+					}
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if open {
+					msg.open[row.ID] = true
+				}
+				return err
+			})
+		}
+		msg.err = tasks.Wait()
+		return msg
+	}
 }
 
 // checkJob finishes the job when everything it changed was read again. The exit code is not
@@ -179,6 +334,9 @@ func (m *model) commandDone(msg doneMsg) tea.Cmd {
 func (m *model) checkJob() tea.Cmd {
 	j := m.current()
 	if j == nil || j.state != jobChecking || m.pages[j.list].loading {
+		return nil
+	}
+	if j.commands[0].Kind == doAction && !j.checked {
 		return nil
 	}
 	if j.commands[0].Kind == editDoc && j.after == nil && j.afterErr == nil {
@@ -189,6 +347,29 @@ func (m *model) checkJob() tea.Cmd {
 		return nil
 	}
 	switch {
+	case j.commands[0].Kind == doAction:
+		if m.session.Dry {
+			break
+		}
+		for i, cmd := range j.commands {
+			rest := cmd
+			rest.Rows = nil
+			for _, row := range cmd.Rows {
+				if j.still[row.ID] || i >= len(j.errs) {
+					rest.Rows = append(rest.Rows, row)
+				}
+			}
+			if len(rest.Rows) > 0 {
+				rest.Back = rest.back(rest.Rows)
+				j.open = append(j.open, rest)
+			}
+		}
+		if len(j.open) == 0 && len(j.problems) == 0 {
+			// an error, but everything is as it should be, e.g. a device which was deleted before
+			for i := range j.errs {
+				j.errs[i] = nil
+			}
+		}
 	case j.commands[0].Kind == editDoc:
 		if j.afterErr != nil {
 			j.problems = append(j.problems, "The result was not checked: "+clean(j.afterErr.Error()))
@@ -222,7 +403,7 @@ func (m *model) checkJob() tea.Cmd {
 		cmd = m.notify(noticeGood, "Dry run, nothing was changed: "+j.sentence())
 	default:
 		text := j.join(Command.Done)
-		if j.undoes == nil {
+		if j.undoes == nil && !j.final() {
 			text += "   u to undo"
 		}
 		cmd = m.notify(noticeGood, text)
@@ -234,7 +415,7 @@ func (m *model) checkJob() tea.Cmd {
 func (m *model) undo() tea.Cmd {
 	for _, j := range slices.Backward(m.jobs) {
 		// an operation can't be taken back
-		if j.undone || j.undoes != nil || m.session.Dry || j.commands[0].Kind == sendOperation {
+		if j.undone || j.undoes != nil || m.session.Dry || j.final() {
 			continue
 		}
 		if !j.finished() {
@@ -273,7 +454,7 @@ func (m *model) undo() tea.Cmd {
 // canUndo is true if there is a change which was not taken back. Operations can't be
 func (m *model) canUndo() bool {
 	return slices.ContainsFunc(m.jobs, func(j *job) bool {
-		return !j.undone && j.undoes == nil && j.commands[0].Kind != sendOperation
+		return !j.undone && j.undoes == nil && !j.final()
 	})
 }
 
@@ -284,6 +465,10 @@ func (m *model) opposite(j *job) []Command {
 	var adds, others []Command
 	for _, cmd := range j.commands[:len(j.errs)] {
 		failed := j.notDone(cmd)
+		if cmd.Kind == doAction {
+			others = append(others, cmd.back(without(cmd.Rows, failed))...)
+			continue
+		}
 		back := Command{Kind: cmd.Kind.opposite(), Group: cmd.Group}
 		var rows []Row
 		for _, row := range cmd.Rows {

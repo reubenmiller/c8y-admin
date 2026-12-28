@@ -169,7 +169,7 @@ func TestFilterStaysForTheNextDevice(t *testing.T) {
 	wantText(t, m, `serialNumber: "SN-0"`)
 	press(m, "esc down v")
 	wantText(t, m, "─ Pump 2", "/ serial", `serialNumber: "SN-1"`, "2 of ")
-	press(m, "esc 4 v") // another kind has its own
+	press(m, "esc tab v") // another kind has its own
 	wantText(t, m, "/ filter", `name: "Berlin"`)
 }
 

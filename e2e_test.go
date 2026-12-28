@@ -169,7 +169,7 @@ func groupID(t *testing.T, name string) string {
 
 func TestE2EChangeGroups(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "", "admin")
+	term := openAdmin(t, "", "admin", "users")
 	t.Logf("start to list: %v", term.wait("alex.archer"))
 	t.Logf("groups of the first page: %v more", term.waitGone("···"))
 	term.snap("1-list")
@@ -250,7 +250,7 @@ func markedUsers(term *terminal) []string {
 
 func TestE2EDisableAndEnable(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "", "admin")
+	term := openAdmin(t, "", "admin", "users")
 	term.wait("alex.archer")
 	term.send("/alex\r")
 	term.wait("10 of ")
@@ -291,7 +291,7 @@ func TestE2EFailedChange(t *testing.T) {
 	parallel(t)
 	c8y(t, "users", "create", "--userName", "zz.gone", "--template", "{enabled: true}", "--force")
 	c8y(t, "users", "create", "--userName", "zz.here", "--template", "{enabled: true}", "--force")
-	term := openAdmin(t, "", "admin")
+	term := openAdmin(t, "", "admin", "users")
 	term.wait("alex.archer")
 	term.send("/zz.\r")
 	term.wait("2 of ")
@@ -315,9 +315,9 @@ func TestE2EFailedChange(t *testing.T) {
 
 func TestE2EDeviceUsers(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "", "admin")
+	term := openAdmin(t, "", "admin", "users")
 	term.wait("alex.archer")
-	term.send("2")
+	term.send("\t")
 	term.wait("Device users 12", "device_pump-001")
 	term.send("d")
 	term.wait("Disable 1 user")
@@ -332,7 +332,7 @@ func TestE2EDeviceUsers(t *testing.T) {
 
 func TestE2EOneGroup(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "", "admin")
+	term := openAdmin(t, "", "admin", "users")
 	term.wait("alex.archer")
 	term.send("f")
 	term.wait("Show users in one group", "Shift leads")
@@ -353,9 +353,7 @@ func applicationsOf(t *testing.T, tenant string) []string {
 
 func TestE2ETenants(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "", "admin")
-	term.wait("alex.archer")
-	term.send("5")
+	term := openAdmin(t, "", "admin", "tenants")
 	t.Logf("tenants: %v", term.wait("Tenants 25", "Acme Works"))
 	term.waitGone("···")
 	term.snap("9-tenants")
@@ -404,7 +402,7 @@ func (term *terminal) click(text string) {
 
 func TestE2EMouse(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "", "admin")
+	term := openAdmin(t, "", "admin", "users")
 	term.wait("alex.archer")
 	term.click("Device users")
 	term.wait("device_pump-002")
@@ -425,7 +423,7 @@ func TestE2EMouse(t *testing.T) {
 
 func TestE2EReadOnlyModeAndDryRun(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "", "--sessionMode", "prod", "admin")
+	term := openAdmin(t, "", "--sessionMode", "prod", "admin", "users")
 	term.wait("PROD read-only", "bo.hunter")
 	term.send("ad")
 	term.wait("Read-only session")
@@ -433,7 +431,7 @@ func TestE2EReadOnlyModeAndDryRun(t *testing.T) {
 	term.send("q")
 	term.waitExit()
 
-	term = openAdmin(t, "", "--dry", "admin")
+	term = openAdmin(t, "", "--dry", "admin", "users")
 	term.wait("DRY RUN", "alex.archer")
 	term.send("/bo.hunter\r")
 	term.wait("1 of ")
@@ -451,7 +449,7 @@ func TestE2EReadOnlyModeAndDryRun(t *testing.T) {
 // With this setting c8y always asks. It must not draw its question over the screen
 func TestE2EForcedConfirmation(t *testing.T) {
 	parallel(t)
-	term := openAdmin(t, "C8Y_SETTINGS_DEFAULTS_CONFIRM=true", "admin")
+	term := openAdmin(t, "C8Y_SETTINGS_DEFAULTS_CONFIRM=true", "admin", "users")
 	term.wait("alex.archer")
 	term.send("/bo.hunter\r")
 	term.wait("1 of ")
@@ -481,8 +479,6 @@ func deviceDoc(t *testing.T, id string) string {
 func TestE2EDevices(t *testing.T) {
 	parallel(t)
 	term := openAdmin(t, "", "admin")
-	term.wait("alex.archer")
-	term.send("3")
 	t.Logf("first page of the devices: %v", term.wait("Devices 100+", "● Chiller 005", "ID  "))
 	term.wait("Groups      Porto")
 	term.snap("20-devices")
@@ -492,8 +488,8 @@ func TestE2EDevices(t *testing.T) {
 	t.Logf("search: %v", term.wait("─ Valve 002", "SN-48007"))
 	term.waitGone("Chiller")
 	term.esc()
-	term.send("4")
-	term.wait("Device groups 5", "Berlin", "Turin")
+	term.send("\t")
+	term.wait("╭─ Groups", "Berlin", "Turin")
 	term.snap("21-groups")
 	term.send("/tur")
 	term.wait("─ Turin")
@@ -508,7 +504,7 @@ func TestE2EDevices(t *testing.T) {
 	term.wait("Devices 1 ", "─ Pump 001")
 	term.send("\r")
 	term.wait("Overview", "Alarms", "SN-48000", "Berlin")
-	term.send("4")
+	term.send("8")
 	term.wait("▾ c8y_Firmware: {2}", "/ filter")
 	term.snap("22-json")
 	term.send("/software -url -.type\r")
@@ -523,7 +519,7 @@ func TestE2EDevices(t *testing.T) {
 	term.send("\x1b")
 	term.wait("─ Devices")
 	term.esc()
-	term.send("/pump 011\r\r4")
+	term.send("/pump 011\r\r8")
 	term.wait("─ Pump 011 ─", "/ software -url -.type", "▾ 0: {2 of 3}")
 	term.waitGone("c8y_Firmware")
 	if got := c8y(t, "inventory", "get", "--id", deviceID(t, "Pump 011"), "--select", "c8y_SoftwareList.0.name", "-o", "json"); !strings.Contains(got, `"alsa-utils"`) || strings.Contains(got, "bash") {
@@ -536,8 +532,6 @@ func TestE2EDevices(t *testing.T) {
 func TestE2EShellCommand(t *testing.T) {
 	parallel(t)
 	term := openAdmin(t, "", "admin")
-	term.wait("alex.archer")
-	term.send("3")
 	term.wait("Chiller 005")
 	term.send("/pump 04\r")
 	term.wait("Pump 041", "Pump 046")
@@ -566,7 +560,7 @@ func TestE2EShellCommand(t *testing.T) {
 	term.send("/pump 041\r\r") // the second enter comes before the result
 	term.wait("Overview", "Last operations", "$ ps", "$ uname -a")
 	term.snap("25-page")
-	term.send("o\x1b[B\r")
+	term.send("orest\r")
 	term.wait(`Send "Restart" to Pump 041?`)
 	term.snap("26-restart")
 	term.send("y")
@@ -601,8 +595,6 @@ sed 's/"interval": 30/"interval": 12345678901234567/; s/"Gateway 124"/"Gateway '
 	}
 	id := deviceID(t, "Gateway 124")
 	term := openAdmin(t, "EDITOR="+script, "admin")
-	term.wait("alex.archer")
-	term.send("3")
 	term.wait("Chiller 005")
 	term.send("/gateway 124\r")
 	term.wait("─ Gateway 124")
@@ -632,7 +624,7 @@ sed 's/"interval": 30/"interval": 12345678901234567/; s/"Gateway 124"/"Gateway '
 		t.Error(doc)
 	}
 	// with a filter, the editor only gets what is shown, and the rest of the fragment stays
-	term.send("\r4/interval\r")
+	term.send("\r8/interval\r")
 	term.wait("/ interval", "▾ demo_Settings: {1 of 4}", "interval: 30")
 	term.send("e")
 	term.wait("EDITOR IS OPEN")
@@ -661,4 +653,315 @@ func leftFiles(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	return found
+}
+
+// count runs a list command of c8y and returns the number of rows
+func count(t *testing.T, args ...string) int {
+	t.Helper()
+	return len(strings.Fields(c8y(t, append(args, "--includeAll", "--select", "id", "-o", "csv")...)))
+}
+
+// 147 alarms are more than one page and more than one command
+func TestE2EBulkAlarms(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin", "alarms")
+	t.Logf("alarms: %v", term.wait("Alarms 100+", "status open ✕", "x actions"))
+	term.snap("40-alarms")
+	term.send("fj")
+	term.esc()
+	term.send("f\x1b[B\x1b[C\x1b[C\x1b[C\r") // the severity: critical and major, critical, major
+	term.wait("severity major ✕", "Temperature sensor does not answer")
+	term.waitGone("Pressure is above")
+	major := count(t, "alarms", "list", "--severity", "MAJOR")
+	if major < 60 {
+		t.Fatalf("only %d alarms", major)
+	}
+	term.send("A")
+	term.wait(fmt.Sprintf("%d selected", major))
+	term.send("m")
+	term.wait(fmt.Sprintf("Acknowledge %d alarms?", major))
+	term.snap("41-acknowledge")
+	term.send("y")
+	t.Logf("acknowledge %d alarms: %v", major, term.wait(fmt.Sprintf("✓ Acknowledged %d alarms", major)))
+	if n := count(t, "alarms", "list", "--severity", "MAJOR", "--status", "ACKNOWLEDGED"); n != major {
+		t.Errorf("%d acknowledged", n)
+	}
+	if n := count(t, "alarms", "list", "--severity", "CRITICAL", "--status", "ACKNOWLEDGED"); n != 0 {
+		t.Errorf("%d others acknowledged", n)
+	}
+	term.send("u")
+	term.wait("Undo: ")
+	term.send("y")
+	term.waitGone("Undo: ")
+	term.wait("✓ ")
+	term.waitGone(" of 8")
+	deadline := time.Now().Add(waitTime)
+	for count(t, "alarms", "list", "--severity", "MAJOR", "--status", "ACTIVE") != major {
+		if time.Now().After(deadline) {
+			t.Fatal("not undone\n" + term.text())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	term.esc()
+	term.esc()
+	term.send("g")
+	term.wait("Overview", "Measurements")
+	term.send("\x1b")
+	term.wait("╭─ Alarms")
+	term.send("q")
+	term.waitExit()
+}
+
+func TestE2ERepositoryAndInstall(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin", "software")
+	term.wait("Software 4", "nano", "Small text editor")
+	term.send("/nano\r\r")
+	term.wait("Software versions 3", "8.1", "7.2")
+	term.snap("42-versions")
+	term.send("\x1b")
+	term.wait("Software 1")
+	term.esc()
+	term.send("n")
+	term.wait("New software")
+	term.send("e2e-tool\tapt\r")
+	term.snap("43-new-software")
+	term.wait("Create the software e2e-tool?", "Type", "apt", "Apply y")
+	term.send("y")
+	term.wait("✓ Created the software e2e-tool", "Software 5")
+
+	term.send(":dev\r")
+	term.wait("Devices 100+")
+	term.send("/pump 09\r")
+	term.wait("Pump 091", "Pump 096", "Devices 2 ")
+	term.send("ao")
+	term.wait("Send to 2 devices", "Install software")
+	term.snap("44-operations")
+	term.send("install\r")
+	term.wait("Install software on 2 devices")
+	term.send(" ")
+	term.wait("Choose the software", "mosquitto")
+	term.send("nano")
+	term.waitGone("mosquitto")
+	term.send("\r ")
+	term.wait("8.1")
+	term.send("8.1")
+	term.waitGone("7.2")
+	term.snap("45-choose-version")
+	term.send("\r")
+	term.waitGone("Choose the version")
+	term.snap("46-install")
+	term.send("\r")
+	term.wait("Apply y", "to 2 devices?")
+	term.send("y")
+	t.Logf("install: %v", term.wait("✓ Pump 091  successful", "✓ Pump 096  successful"))
+	term.snap("47-installed")
+	id := deviceID(t, "Pump 091")
+	if doc := c8y(t, "inventory", "get", "--id", id, "--select", "c8y_SoftwareList.**", "-o", "json", "-c"); !strings.Contains(doc, `"version":"8.1"`) || strings.Count(doc, `"nano"`) != 1 {
+		t.Error(doc)
+	}
+	term.esc()
+	term.send("q")
+	term.waitExit()
+}
+
+// The bulk operation is created for a group, and the simulated devices finish it
+func TestE2EBulkOperation(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin", "groups")
+	term.wait("Lyon")
+	term.send("/lyon\r")
+	term.wait("Groups 1 ")
+	term.send("orest\r")
+	term.wait("Bulk operation for Lyon")
+	term.send("\t\x150.02\r")
+	term.snap("48-bulk")
+	term.wait(`Send "Restart" to all devices of Lyon?`)
+	term.send("y")
+	term.wait("✓ ")
+	term.send(":bulk\r")
+	term.wait("Bulk operations 1", "Restart", "Lyon")
+	deadline := time.Now().Add(20 * time.Second)
+	// 6 of the devices are not available, so they never answer
+	for !strings.Contains(term.text(), "44 of 50") {
+		if time.Now().After(deadline) {
+			t.Fatal(term.text())
+		}
+		term.send("r")
+		time.Sleep(500 * time.Millisecond)
+	}
+	term.snap("49-bulk-operations")
+	term.send("\r")
+	term.wait("Operations 50", "Restart")
+	term.send("q")
+	term.waitExit()
+}
+
+func TestE2EGroupsAndBulkEdit(t *testing.T) {
+	parallel(t)
+	script := t.TempDir() + "/edit.sh"
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsed 's/\"interval\": 30/\"interval\": 60/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	term := openAdmin(t, "EDITOR="+script, "admin", "groups")
+	term.wait("Berlin")
+	term.send("n")
+	term.wait("New device group")
+	term.send("E2E group\r")
+	term.wait("Apply y")
+	term.send("y")
+	term.wait("✓ Created the group E2E group")
+	term.send("1")
+	term.send(":devices\r/meter 10\r")
+	term.wait("Meter 103", "Meter 108", "Devices 2 ")
+	term.send("a+")
+	term.wait("Add 2 devices to", "E2E group")
+	term.send("e2e\r")
+	term.wait("Add 2 devices to E2E group?")
+	term.send("y")
+	term.wait("✓ Added 2 devices to E2E group")
+	group := strings.TrimSpace(c8y(t, "devicegroups", "list", "--query", "name eq 'E2E group'", "--select", "id", "-o", "csv"))
+	if n := count(t, "devicegroups", "children", "list", "--id", group, "--childType", "asset"); n != 2 {
+		t.Errorf("%d devices in the group", n)
+	}
+	term.send("ae")
+	term.wait("Change the JSON of 2 devices?", `"interval": 60`)
+	term.snap("50-edit-all")
+	term.send("y")
+	term.wait("✓ Changed the JSON of 2 devices")
+	for _, name := range []string{"Meter 103", "Meter 108"} {
+		if doc := deviceDoc(t, deviceID(t, name)); strings.Contains(doc, `"interval":30`) || !strings.Contains(doc, name) {
+			t.Error(doc)
+		}
+	}
+	term.send("u")
+	term.wait("Undo: ")
+	term.send("y")
+	term.waitGone("Undo: ")
+	term.wait("✓ Changed the JSON")
+	if doc := c8y(t, "inventory", "get", "--id", deviceID(t, "Meter 108"), "--select", "demo_Settings.interval", "-o", "csv"); strings.TrimSpace(doc) != "30" {
+		t.Error(doc)
+	}
+	term.send("q")
+	term.waitExit()
+}
+
+// Create something in most of the other lists, and delete it again
+func TestE2EAdministration(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin", "registration")
+	term.wait("gateway-01", "Registration 6")
+	term.send("ne2e-1,e2e-2\r")
+	term.wait("Apply y", "e2e-1, e2e-2")
+	term.send("y")
+	term.wait("Registration 8", "✓ ")
+	term.snap("51-registration")
+	term.send("/e2e\raD")
+	term.wait("Apply y")
+	term.send("y")
+	term.wait("✓ Deleted 2 device requests", "0 of 6")
+
+	term.send(":options\r")
+	term.wait("demo.settings", "interval")
+	term.send("/interval\re")
+	term.wait("Value of interval")
+	term.send("\x1545\r")
+	term.wait("− 30", "+ 45")
+	term.send("y")
+	term.wait("✓ Changed the value of interval")
+	if value := c8y(t, "tenantoptions", "get", "--category", "demo.settings", "--key", "interval", "--select", "value", "-o", "csv"); strings.TrimSpace(value) != "45" {
+		t.Errorf("value %q", value)
+	}
+	term.snap("52-options")
+	term.esc()
+
+	term.send(":retention\r")
+	term.wait("Retention rules ", "measurement", "demo_Door")
+	term.snap("53-retention")
+	term.send(":features\r")
+	term.wait("core.example.private", "disabled")
+	term.send(":applications\r")
+	term.wait("cockpit", "smartrule")
+	term.snap("54-applications")
+	term.send(":certificates\r")
+	term.wait("Tenant CA Certificate", "2034-")
+	term.send(":audit\r")
+	term.wait("Audit log", "User updated: The groups")
+	term.snap("55-audit")
+	term.send(":events\r")
+	term.wait("The cabinet was opened")
+	term.send(":operations\r")
+	term.wait("Restart device")
+	term.snap("56-operations")
+	term.send(":roles\r")
+	term.wait("operators", "Shift leads")
+	term.send("/operators\r\r")
+	term.wait("Permissions 6", "ROLE_ALARM_READ")
+	term.snap("57-permissions")
+	term.send("q")
+	term.waitExit()
+}
+
+func TestE2ENewUser(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin", "users")
+	term.wait("alex.archer")
+	term.send("n")
+	term.wait("New user")
+	term.send("e2e.new\te2e.new@example.com\x1b[B\x1b[B\x1b[B ")
+	term.wait("Choose the groups", "operators")
+	term.send("oper\t")
+	term.send("\r")
+	term.waitGone("Choose the groups")
+	term.snap("58-new-user")
+	term.send("\r")
+	term.wait("Create the user e2e.new", "Apply y")
+	term.send("y")
+	term.wait("✓ Created the user e2e.new")
+	term.send("/e2e.new\r")
+	term.wait("1 of ")
+	if !enabled(t, "e2e.new") || !slices.Contains(groupsOf(t, "e2e.new"), groupID(t, "operators")) {
+		t.Error("the user was not created with the group")
+	}
+	term.send("D")
+	term.wait("Delete ", "e2e.new", "can't be undone")
+	term.snap("59-delete")
+	term.send("y")
+	term.wait("✓ Deleted")
+	if out, err := exec.Command("c8y", "users", "get", "--id", "e2e.new").CombinedOutput(); err == nil {
+		t.Errorf("still there: %s", out)
+	}
+	term.send("q")
+	term.waitExit()
+}
+
+// All sections of the page of a device
+func TestE2EDeviceSections(t *testing.T) {
+	parallel(t)
+	id := strings.Fields(c8y(t, "inventory", "find", "--query", "type eq 'c8y_Service'", "--pageSize", "1", "--withParents", "--select", "additionParents.references.0.managedObject.name", "-o", "csv"))
+	name := strings.Join(id, " ")
+	term := openAdmin(t, "", "admin")
+	term.wait("Chiller 005")
+	term.send("/" + strings.ToLower(name) + "\r\r")
+	term.wait("─ "+name+" ─", "Overview", "Services")
+	term.snap("60-page")
+	term.send("4")
+	term.wait("The cabinet was opened")
+	term.send("5")
+	term.wait("c8y_Temperature.T", "demo_Pressure.inlet", " C", " bar")
+	term.snap("61-measurements")
+	term.send("6")
+	term.wait("alsa-utils", "busybox")
+	term.snap("62-software")
+	term.send("7")
+	term.wait("tedge-agent", "mosquitto")
+	term.snap("63-services")
+	term.send("L")
+	term.wait("╭─ Services", "tedge-agent")
+	term.send("x")
+	term.wait("Go to the device", "Edit JSON")
+	term.snap("64-service-actions")
+	term.esc()
+	term.send("q")
+	term.waitExit()
 }

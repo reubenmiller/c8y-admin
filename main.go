@@ -1,4 +1,4 @@
-// c8y-admin is a trial of a full-screen user and tenant administration, as an extension for
+// c8y-admin is a trial of a full-screen administration, as an extension for
 // go-c8y-cli:
 //
 //	go build -o bin/c8y-admin .
@@ -18,13 +18,20 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func run(cmd *cobra.Command, _ []string) error {
+func run(cmd *cobra.Command, args []string) error {
+	first := devicesList
+	if len(args) > 0 {
+		var ok bool
+		if first, ok = listByName(args[0]); !ok || first.drill() {
+			return fmt.Errorf("unknown list %q. Use one of: %s", args[0], strings.Join(listNames(), ", "))
+		}
+	}
 	ext, err := extsdk.FromEnv()
 	if err != nil {
 		return err
 	}
 	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
-		return errors.New("this command needs a terminal. Use 'c8y users' and 'c8y userreferences' in scripts")
+		return errors.New("this command needs a terminal. Use the other commands of c8y in scripts")
 	}
 	backend, err := newTenantBackend(ext)
 	if err != nil {
@@ -38,14 +45,16 @@ func run(cmd *cobra.Command, _ []string) error {
 	if _, ok := ext.Workers(); ok {
 		workers = 0 // c8y reads the setting of the user
 	}
-	final, err := tea.NewProgram(newModel(backend, Session{
+	m := newModel(backend, Session{
 		Host:    ext.Host,
 		Tenant:  ext.Tenant,
 		User:    user,
 		Mode:    ext.Mode,
 		Dry:     ext.DryRun(),
 		Workers: workers,
-	})).Run()
+	})
+	m.list, m.last[first.area()] = first, first
+	final, err := tea.NewProgram(m).Run()
 	if err != nil {
 		return err
 	}
@@ -59,8 +68,11 @@ func run(cmd *cobra.Command, _ []string) error {
 
 func main() {
 	root := extsdk.NewRootCommand("c8y-admin")
-	root.Short = "Full-screen user administration (trial)"
-	root.Args = cobra.NoArgs
+	root.Use = "c8y-admin [list]"
+	root.Short = "Full-screen administration of devices, users and the tenant (trial)"
+	root.Long = root.Short + "\n\nLists: " + strings.Join(listNames(), ", ")
+	root.Args = cobra.MaximumNArgs(1)
+	root.ValidArgs = listNames()
 	root.RunE = run
 	extsdk.Execute(root)
 }

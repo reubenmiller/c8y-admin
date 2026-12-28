@@ -308,7 +308,9 @@ type draft struct {
 	part *node
 	// operation is true if the text is a new operation for the targets, not a change of the row
 	operation bool
-	targets   []Row
+	target    opTarget
+	// rows are several rows which get the same change. The text has what is the same in all of them
+	rows []Row
 }
 
 // edit is a change of the JSON of one row
@@ -347,10 +349,16 @@ func (m *model) startEdit(l list, rows []Row, filter string) tea.Cmd {
 		return m.readOnly()
 	case len(rows) == 0:
 		return nil
-	case len(rows) > 1:
-		return m.notify(noticeInfo, "The JSON can be edited for one at a time")
 	case m.anyBusy(l, rows):
 		return m.notify(noticeInfo, "This is still being changed")
+	case len(rows) > 1 && !l.remote():
+		return m.notify(noticeInfo, "The JSON can be edited for one at a time")
+	case len(rows) > 1:
+		text, err := editable(l, sharedJSON(rows))
+		if err != nil {
+			return m.notify(noticeError, "Could not read the JSON: "+err.Error())
+		}
+		return m.openEditor(draft{list: l, rows: rows, before: text, text: text})
 	}
 	row, backend := rows[0], m.backend
 	m.preparing = "Opening the JSON of " + row.Title
@@ -400,8 +408,56 @@ func (m *model) edited(msg editedMsg) tea.Cmd {
 	if len(body) == 0 {
 		return m.notify(noticeInfo, "Nothing was changed")
 	}
+	if len(d.rows) > 0 {
+		return m.editAll(d, body)
+	}
 	base, _ := fields(d.before)
 	return m.propose(edit{list: d.list, row: d.row, base: base, body: body})
+}
+
+// sharedJSON has the properties which are the same in all rows
+func sharedJSON(rows []Row) []byte {
+	shared, _ := fields(rows[0].Doc)
+	for _, row := range rows[1:] {
+		all, _ := fields(row.Doc)
+		shared = slices.DeleteFunc(shared, func(f field) bool {
+			value, ok := find(all, f.name)
+			return !ok || (string(value) != string(f.value) && !sameJSON(value, f.value))
+		})
+	}
+	return object(shared)
+}
+
+// editAll sends the same change to several rows. Undo restores the values of each row
+func (m *model) editAll(d draft, body []field) tea.Cmd {
+	change := func(body []field, rows []Row) Command {
+		return Command{Do: []string{"inventory", "update", "--id", placeholder, "--data", string(object(body))}, Rows: rows, Sign: symAdd,
+			Say: "Change the JSON of %s", Past: "Changed the JSON of %s",
+			Want: func(doc []byte, exists bool) bool { return exists && len(notApplied(body, doc)) == 0 }}
+	}
+	c := change(body, d.rows)
+	at := map[string]int{}
+	for _, row := range d.rows {
+		all, _ := fields(row.Doc)
+		var old []field
+		for _, f := range body {
+			value, ok := find(all, f.name)
+			if !ok {
+				value = json.RawMessage("null")
+			}
+			old = append(old, field{f.name, value})
+		}
+		key := string(object(old))
+		if _, ok := at[key]; !ok {
+			at[key] = len(c.Back)
+			c.Back = append(c.Back, change(old, nil))
+		}
+		c.Back[at[key]].Rows = append(c.Back[at[key]].Rows, row)
+	}
+	current, _ := fields(d.before)
+	c.Preview = diffFields(current, body)
+	c.Warn = "Each property which is shown here is replaced in all of them, also where it has another value now."
+	return m.run(d.list, c)
 }
 
 // keepDraft offers to open the editor again, so the work is not lost

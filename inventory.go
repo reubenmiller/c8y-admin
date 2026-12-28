@@ -3,11 +3,17 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/reubenmiller/go-c8y-cli/pkg/extsdk"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/alarms"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/core"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/devicegroups"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/devices"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/operations"
@@ -29,30 +35,64 @@ const (
 	activitySize = 50
 )
 
-// Query asks for one page of devices or device groups
+// Query asks for one page of a remote list
 type Query struct {
-	List list
-	Text string // words which must be in the name, type, serial number or id
-	In   string // id of a device group
-	Page int    // starts at 1
-	Size int
+	List   list
+	Text   string            // words which must be in the name, type, serial number or id
+	In     string            // id of a device group, device, software...
+	InFlag string            // the parameter for In, if it is not the usual one
+	Expr   string            // of a smart group
+	Filter map[string]string // values of the filter of the list
+	Page   int               // starts at 1
+	Size   int
 }
 
-// String is the inventory query. Each word must match
-func (q Query) String() string {
+// searchFields are the fields which can have a word of the search
+func (l list) searchFields() []string {
+	switch l {
+	case devicesList:
+		return []string{"name", "type", "c8y_Hardware.serialNumber"}
+	case softwareVersionsList:
+		return []string{"c8y_Software.version"}
+	case firmwareVersionsList:
+		return []string{"c8y_Firmware.version"}
+	}
+	if l == deviceGroupsList {
+		return []string{"name", "type"}
+	}
+	return []string{"name"}
+}
+
+// conditions returns the parts of the inventory query. All of them must match
+func (q Query) conditions() []string {
 	var parts []string
 	if q.List == deviceGroupsList {
 		parts = append(parts, "has("+devicegroups.FragmentIsDeviceGroup+")")
 	}
+	if typed := q.List.spec().typed; typed != "" {
+		parts = append(parts, "type eq '"+typed+"'")
+	}
 	if q.In != "" {
 		parts = append(parts, "bygroupid("+q.In+")")
 	}
+	if q.List == softwareVersionsList || q.List == firmwareVersionsList {
+		parts = append(parts, "not(has(c8y_Patch))")
+	}
+	if q.Expr != "" {
+		parts = append(parts, "("+q.Expr+")")
+	}
+	if value := q.Filter["availability"]; value != "" {
+		parts = append(parts, "c8y_Availability.status eq '"+value+"'")
+	}
+	if value := q.Filter["alarms"]; value != "" {
+		parts = append(parts, "c8y_ActiveAlarmsStatus."+value+" gt 0")
+	}
+	if value := q.Filter["type"]; value != "" {
+		parts = append(parts, "type eq '"+strings.ReplaceAll(value, "'", "''")+"'")
+	}
 	for _, word := range strings.Fields(q.Text) {
 		word = strings.ReplaceAll(word, "'", "''")
-		fields := []string{"name", "type"}
-		if q.List == devicesList {
-			fields = append(fields, "c8y_Hardware.serialNumber")
-		}
+		fields := q.List.searchFields()
 		for i, field := range fields {
 			fields[i] = fmt.Sprintf("%s eq '*%s*'", field, word)
 		}
@@ -61,10 +101,26 @@ func (q Query) String() string {
 		}
 		parts = append(parts, "("+strings.Join(fields, " or ")+")")
 	}
-	if len(parts) == 0 {
-		return "$orderby=name"
+	return parts
+}
+
+// String is the inventory query. Each word must match
+func (q Query) String() string {
+	order := "name"
+	if q.List == softwareVersionsList || q.List == firmwareVersionsList {
+		order = "creationTime.date desc"
 	}
-	return "$filter=(" + strings.Join(parts, " and ") + ") $orderby=name"
+	parts := q.conditions()
+	if len(parts) == 0 {
+		return "$orderby=" + order
+	}
+	return "$filter=(" + strings.Join(parts, " and ") + ") $orderby=" + order
+}
+
+// smartQuery is the condition of a smart group, without the parts which only belong to a request
+func smartQuery(query string) string {
+	query, _, _ = strings.Cut(query, "$orderby=")
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "$filter="))
 }
 
 // Item is an alarm or an operation of a device
@@ -75,6 +131,8 @@ type Item struct {
 	Severity string // only alarms
 	Time     time.Time
 	Doc      []byte
+	Value    string    // the last value of a series, or the version of a software
+	Values   []float64 // the newest first
 }
 
 // Activity is what happens on a device
@@ -86,6 +144,22 @@ type Activity struct {
 func (b *tenantBackend) Find(q Query) ([]Row, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
+	if q.List.grid() {
+		path, params := q.request(b.ext.Tenant, time.Now())
+		body, err := b.get(ctx, path, params)
+		if err != nil {
+			return nil, false, err
+		}
+		docs := documents(q.List, body)
+		rows := make([]Row, 0, len(docs))
+		for _, doc := range docs {
+			rows = append(rows, makeRow(q.List, doc))
+		}
+		if q.List == bulkOperationsList {
+			b.nameGroups(ctx, rows)
+		}
+		return rows, len(docs) >= q.Size && q.List.spec().path != "/features", nil
+	}
 	page := pagination.PaginationOptions{PageSize: q.Size, CurrentPage: q.Page}
 	var items []jsonmodels.ManagedObject
 	var err error
@@ -102,6 +176,45 @@ func (b *tenantBackend) Find(q Query) ([]Row, bool, error) {
 		rows = append(rows, inventoryRow(q.List, item.Bytes()))
 	}
 	return rows, len(items) >= q.Size, nil
+}
+
+// nameGroups shows the names of the groups instead of their ids, if they can be read
+func (b *tenantBackend) nameGroups(ctx context.Context, rows []Row) {
+	var ids []string
+	for _, row := range rows {
+		if id := row.Cells[0]; id != "" && !slices.Contains(ids, id) && len(ids) < 200 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	body, err := b.get(ctx, "/inventory/managedObjects", url.Values{"ids": {strings.Join(ids, ",")}, "pageSize": {strconv.Itoa(len(ids))}})
+	if err != nil {
+		return
+	}
+	names := map[string]string{}
+	for _, doc := range gjson.GetBytes(body, "managedObjects").Array() {
+		names[text(doc, "id")] = text(doc, "name")
+	}
+	for _, row := range rows {
+		if name := names[row.Cells[0]]; name != "" {
+			row.Cells[0] = name
+		}
+	}
+}
+
+// get reads a part of the API which has no own columns here
+func (b *tenantBackend) get(ctx context.Context, path string, params url.Values) ([]byte, error) {
+	result := b.client.Request(ctx, api.RequestOptions{Method: http.MethodGet, Path: path, Query: params})
+	return result.Data.Bytes(), checkRead(result.Err)
+}
+
+func checkRead(err error) error {
+	if core.IsNotFound(err) {
+		return errGone
+	}
+	return extsdk.CheckError(err)
 }
 
 var severities = []string{"critical", "major", "minor", "warning"}
@@ -132,14 +245,37 @@ func (b *tenantBackend) Doc(l list, id string) ([]byte, error) {
 	switch l {
 	case usersList, deviceUsersList:
 		result := b.client.Users.Get(ctx, id, users.GetOptions{})
-		return result.Data.Bytes(), extsdk.CheckError(result.Err)
+		return result.Data.Bytes(), checkRead(result.Err)
 	case tenantsList:
 		result := b.client.Tenants.Get(ctx, id, tenants.GetOptions{})
-		return result.Data.Bytes(), extsdk.CheckError(result.Err)
-	default:
+		return result.Data.Bytes(), checkRead(result.Err)
+	case devicesList, deviceGroupsList:
 		result := b.client.ManagedObjects.Get(ctx, id, devices.GetOptions{WithParents: true})
-		return result.Data.Bytes(), extsdk.CheckError(result.Err)
+		return result.Data.Bytes(), checkRead(result.Err)
 	}
+	return b.get(ctx, docPath(l, b.ext.Tenant, id), nil)
+}
+
+// Measurements reads the newest measurements, but not the ones of the last days if there are none
+// in the last day
+func (b *tenantBackend) Measurements(device string) ([][]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+	defer cancel()
+	for _, days := range []int{1, activityDays} {
+		body, err := b.get(ctx, "/measurement/measurements", url.Values{"source": {device}, "revert": {"true"}, "pageSize": {"500"},
+			"dateFrom": {time.Now().AddDate(0, 0, -days).UTC().Format(time.RFC3339)}, "dateTo": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}})
+		if err != nil {
+			return nil, err
+		}
+		var docs [][]byte
+		for _, doc := range gjson.GetBytes(body, "measurements").Array() {
+			docs = append(docs, []byte(doc.Raw))
+		}
+		if len(docs) > 0 {
+			return docs, nil
+		}
+	}
+	return nil, nil
 }
 
 func (b *tenantBackend) Activity(device string) (Activity, error) {

@@ -10,7 +10,8 @@ import (
 type changeKind int
 
 const (
-	enableUser changeKind = iota
+	doAction changeKind = iota // described by Do
+	enableUser
 	disableUser
 	addToGroup
 	removeFromGroup
@@ -34,6 +35,31 @@ type Command struct {
 	Body    []field  // the fields to send
 	Undo    []field  // the values before the change
 	Preview []string // lines which start with "+", "-" or a space
+
+	// only for doAction
+	Do    []string         // the arguments. "{}" is for the rows
+	Input func(Row) string // what c8y gets for a row, if it is not the id
+	Say   string           // e.g. "Clear %s"
+	Past  string           // e.g. "Cleared %s"
+	Sign  string           // symAdd or symRemove
+	Gone  bool             // deletes the rows
+	New   bool             // creates the rows. Their id is what the user typed
+	Facts [][2]string      // names and values which are shown in the dialog
+	Warn  string           // is shown in the dialog
+	Back  []Command        // takes it back. Empty if that is not possible
+	// Want is true if the JSON of a row is as it should be. It is only used after an error, as
+	// c8y does not say which of the rows failed
+	Want func(doc []byte, exists bool) bool
+}
+
+// placeholder stands for the rows in Command.Do
+const placeholder = "{}"
+
+func (c Command) input(row Row) string {
+	if c.Input != nil {
+		return c.Input(row)
+	}
+	return row.ID
 }
 
 // userWorkers is used for updates of many users. Changes of groups run one after the other, as
@@ -48,13 +74,27 @@ var editCommands = map[list]string{usersList: "users", deviceUsersList: "users",
 func (c Command) Args() []string {
 	ids := make([]string, 0, len(c.Rows))
 	for _, u := range c.Rows {
-		ids = append(ids, csvValue(u.ID))
+		ids = append(ids, csvValue(c.input(u)))
 	}
 	list := strings.Join(ids, ",")
 	if len(ids) > 1 {
 		list = c.pipeOr(list)
 	}
 	switch c.Kind {
+	case doAction:
+		args := slices.Clone(c.Do)
+		for i := range args {
+			if args[i] == placeholder {
+				args[i] = list
+				if len(c.Rows) == 1 && c.New {
+					args[i] = c.input(c.Rows[0]) // a name, which is not a list
+				}
+			}
+		}
+		if len(c.Rows) > 1 && c.Workers > 0 {
+			args = append(args, "--workers", strconv.Itoa(c.Workers))
+		}
+		return append(args, "--force")
 	case editDoc:
 		// --template would change large numbers, as it calculates with floats
 		return []string{editCommands[c.List], "update", "--id", list, "--data", string(object(c.Body)), "--force"}
@@ -80,7 +120,7 @@ func (c Command) Args() []string {
 // pipeOr returns "-" for the commands which take only one row in all versions, but read more from
 // a pipe
 func (c Command) pipeOr(list string) string {
-	if c.Kind == subscribeApp || c.Kind == unsubscribeApp || c.Kind == sendOperation {
+	if c.Kind == subscribeApp || c.Kind == unsubscribeApp || c.Kind == sendOperation || c.Kind == doAction {
 		return "-"
 	}
 	return list
@@ -93,7 +133,7 @@ func (c Command) Stdin() string {
 	}
 	var lines strings.Builder
 	for _, row := range c.Rows {
-		lines.WriteString(row.ID + "\n")
+		lines.WriteString(c.input(row) + "\n")
 	}
 	return lines.String()
 }
@@ -101,10 +141,19 @@ func (c Command) Stdin() string {
 // String returns the command as it can be pasted in a shell
 func (c Command) String() string {
 	var words []string
+	more := 0
+	if len(c.Rows) > maxShown {
+		more = len(c.Rows) - maxShown
+		c.Rows = c.Rows[:maxShown]
+	}
 	if input := c.Stdin(); input != "" {
 		words = append(words, "printf", `'%s\n'`)
 		for line := range strings.Lines(input) {
 			words = append(words, shellQuote(strings.TrimSuffix(line, "\n")))
+		}
+		if more > 0 {
+			words = append(words, fmt.Sprintf("...%d more", more))
+			more = 0
 		}
 		words = append(words, "|")
 	}
@@ -112,13 +161,31 @@ func (c Command) String() string {
 	for _, arg := range c.Args() {
 		words = append(words, shellQuote(arg))
 	}
+	if more > 0 {
+		words = append(words, fmt.Sprintf("# and %d more", more))
+	}
 	return clean(strings.Join(words, " "))
 }
+
+// maxShown is the number of rows in the text of a command. More are only counted
+const maxShown = 100
+
+// chunk is a part of the command, so a long one shows its progress and can be stopped
+func (c Command) chunk(from int) Command {
+	if c.Kind != editDoc {
+		c.Rows = c.Rows[from:min(len(c.Rows), from+chunkSize)]
+	}
+	return c
+}
+
+const chunkSize = 50
 
 // Sentence says what the command does, e.g. "Add 2 users to readers"
 func (c Command) Sentence() string {
 	rows := plural(len(c.Rows), c.noun())
 	switch c.Kind {
+	case doAction:
+		return c.text(c.Say)
 	case editDoc:
 		return "Change the JSON of " + titles(c.Rows)
 	case sendOperation:
@@ -143,6 +210,9 @@ func (c Command) Sentence() string {
 
 // Done says what the command did, e.g. "Added 2 users to readers"
 func (c Command) Done() string {
+	if c.Kind == doAction {
+		return c.text(c.Past)
+	}
 	verb, rest, _ := strings.Cut(c.Sentence(), " ")
 	past := map[string]string{"Enable": "Enabled", "Disable": "Disabled", "Add": "Added", "Remove": "Removed",
 		"Subscribe": "Subscribed", "Unsubscribe": "Unsubscribed", "Change": "Changed", "Send": "Sent"}
@@ -159,12 +229,17 @@ func (c Command) removes() bool { return c.Kind == removeFromGroup || c.Kind == 
 
 // changesGroups is true if the command changes the groups of its rows, not their state
 func (c Command) changesGroups() bool {
-	return c.Kind != enableUser && c.Kind != disableUser && c.Kind != editDoc && c.Kind != sendOperation
+	return c.Kind != enableUser && c.Kind != disableUser && c.Kind != editDoc && c.Kind != sendOperation && c.Kind != doAction
+}
+
+// text puts the rows in a sentence
+func (c Command) text(s string) string {
+	return strings.ReplaceAll(s, "%s", quote(c.Rows, c.List.noun()))
 }
 
 // noun is what the rows of the command are
 func (c Command) noun() string {
-	if c.Kind == editDoc || c.Kind == sendOperation {
+	if c.Kind == editDoc || c.Kind == sendOperation || c.Kind == doAction {
 		return c.List.noun()
 	}
 	if c.Kind == subscribeApp || c.Kind == unsubscribeApp {
@@ -301,5 +376,7 @@ func plural(n int, word string) string {
 	if n == 1 {
 		return fmt.Sprintf("1 %s", word)
 	}
-	return fmt.Sprintf("%d %ss", n, word)
+	return fmt.Sprintf("%d %s", n, many(word))
 }
+
+func many(word string) string { return word + "s" }

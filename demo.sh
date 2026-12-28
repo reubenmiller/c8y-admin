@@ -2,11 +2,12 @@
 # Try the admin screen with sample data. No tenant is needed, and your own sessions, settings
 # and extensions are not read or changed.
 #
-#   extensions/c8y-admin/demo.sh [--mode dev|qual|prod] [--users 200] [--devices 250] [--delay 100ms]
+#   extensions/c8y-admin/demo.sh [--mode dev|qual|prod] [--users 200] [--devices 250] [--delay 100ms] [--list alarms]
 #
 #   --mode   session mode: dev allows everything, qual no removing, prod is read-only
 #   --users  number of users to create
 #   --devices number of devices to create. They are simulated: no command runs on your computer
+#   --list   the first list, e.g. alarms
 #   --delay  extra time for each request, to feel like a tenant. 0 turns it off
 #
 # It builds c8y and the fake server of this checkout, and installs the extension in a
@@ -17,12 +18,14 @@ MODE=dev
 USERS=200
 DEVICES=250
 DELAY=100ms
+LIST=
 while [ $# -gt 0 ]; do
     case "$1" in
         --mode) MODE="${2:?}"; shift 2 ;;
         --users) USERS="${2:?}"; shift 2 ;;
         --devices) DEVICES="${2:?}"; shift 2 ;;
         --delay) DELAY="${2:?}"; shift 2 ;;
+        --list) LIST="${2:?}"; shift 2 ;;
         -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
@@ -125,9 +128,9 @@ local packages = ['alsa-utils', 'bash', 'busybox', 'curl', 'dbus', 'dnsmasq', 'd
         c8y_LAN: { name: 'eth0', ip: '192.0.2.10', netmask: '255.255.255.0', mac: '02:00:00:00:00:01', enabled: 1 },
         c8y_DHCP: { enabled: 0, dns1: '192.0.2.1', addrRange: { start: '192.0.2.100', end: '192.0.2.200' } },
     },
-    c8y_Notes: { text: 'Installed next to the cooling unit. The power supply was replaced in spring, and the sensor was calibrated afterwards. Call the control room before a restart.' },
+    c8y_Notes: 'Installed next to the cooling unit. The power supply was replaced in spring, and the sensor was calibrated afterwards. Call the control room before a restart.',
     c8y_Agent: { name: 'demo-agent', version: '1.0.0' },
-    c8y_SupportedOperations: ['c8y_Restart'] + (if row.type == 'demo_Meter' then [] else ['c8y_Command']),
+    c8y_SupportedOperations: ['c8y_Restart', 'c8y_SoftwareUpdate', 'c8y_Firmware', 'c8y_DownloadConfigFile', 'c8y_DeviceProfile'] + (if row.type == 'demo_Meter' then [] else ['c8y_Command']),
     c8y_RequiredAvailability: { responseInterval: 60 },
     c8y_Availability: { status: if std.toString(row.online) == 'true' then 'AVAILABLE' else 'UNAVAILABLE', lastMessage: _.Now('-3min') },
     c8y_ActiveAlarmsStatus: { critical: row.critical, major: row.major, warning: row.warning },
@@ -172,6 +175,8 @@ JSONNET
     alarms 2 CRITICAL "Pressure is above the limit"
     alarms 3 MAJOR "Temperature sensor does not answer"
     alarms 4 WARNING "Filter should be replaced soon"
+    # shellcheck source=demo/data.sh
+    . "$HERE/demo/data.sh"
 
     # The proxy stores the applications of the tenants
     export C8Y_HOST="$SLOW"
@@ -192,5 +197,5 @@ if [ -n "${DEMO_CHECK:-}" ]; then
     # used by the test: run a script with this session instead of the screen
     "$DEMO_CHECK"
 else
-    c8y admin
+    c8y admin $LIST
 fi

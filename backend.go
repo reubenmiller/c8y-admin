@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -29,20 +30,6 @@ const (
 	devicePrefix = "device_"
 )
 
-// list is one of the lists which can be shown
-type list int
-
-const (
-	usersList list = iota
-	deviceUsersList
-	devicesList
-	deviceGroupsList
-	tenantsList
-)
-
-// remote is true if the server searches, as there can be too many rows to load all of them
-func (l list) remote() bool { return l == devicesList || l == deviceGroupsList }
-
 // Row is one line of a list
 type Row struct {
 	ID    string
@@ -50,10 +37,13 @@ type Row struct {
 	Name  string // first and last name, company or type
 	Extra string // email, domain or serial number
 	On    bool   // enabled, active or available
-	// only devices and device groups
-	State  string // the availability. Empty if it is not known
-	Alarms [4]int // number of active alarms, in the order of severities
-	Doc    []byte // the JSON
+	State string // e.g. the availability or severity, in lower case. Empty if it is not known
+	Doc   []byte // the JSON
+
+	Alarms [4]int    // of a device: number of active alarms, in the order of severities
+	Cells  []string  // the columns after the title, for the lists which are only described by a listSpec
+	Time   time.Time // is shown in the last column
+	Source string    // id of the device
 }
 
 // Group is what rows can be in: a user group (a global role in the web UI) for users, and a
@@ -63,6 +53,10 @@ type Group struct {
 	Name string
 	// SameName is true if there is another one with this name, so only the id is safe to use
 	SameName bool
+
+	// only for the filter of a list
+	Flag  string // the parameter, if it is not the usual one
+	Query string // an inventory query instead of an id
 }
 
 // Label is the name for the screen, with the id if the name is not enough
@@ -81,16 +75,21 @@ type Backend interface {
 	GroupsOf(l list, row string) ([]string, error)
 	// RowsIn returns the ids of the rows in one group
 	RowsIn(l list, group string) ([]string, error)
-	// Find returns one page of devices or device groups, and if there can be more
+	// Find returns one page of a remote list, and if there can be more
 	Find(q Query) ([]Row, bool, error)
-	// Doc returns the JSON of one row
+	// Doc returns the JSON of one row, or errGone
 	Doc(l list, id string) ([]byte, error)
 	Activity(device string) (Activity, error)
 	Operations(ids []string) ([]Item, error)
+	// Measurements returns the last measurements of a device, the newest first
+	Measurements(device string) ([][]byte, error)
 	// Run runs one c8y command with stdin, and returns its output. The error has the messages
 	// of c8y. There can be an output and an error, if a part of the command failed
 	Run(args []string, stdin string) (string, error)
 }
+
+// errGone is returned for something which does not exist
+var errGone = errors.New("it does not exist (any more)")
 
 type tenantBackend struct {
 	ext    *extsdk.Context

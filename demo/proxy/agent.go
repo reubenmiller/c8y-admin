@@ -8,7 +8,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,6 +20,15 @@ type agent struct {
 	target string
 	names  map[string]string // of the devices which are available. The others never answer
 	client http.Client
+	// changing: the JSON of a device is read and written as a whole
+	changing sync.Mutex
+}
+
+type software struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	URL     string `json:"url,omitempty"`
+	Action  string `json:"action,omitempty"`
 }
 
 type operation struct {
@@ -25,6 +36,13 @@ type operation struct {
 	DeviceID string                 `json:"deviceId"`
 	Command  *struct{ Text string } `json:"c8y_Command"`
 	Restart  json.RawMessage        `json:"c8y_Restart"`
+	Software []software             `json:"c8y_SoftwareUpdate"`
+	Firmware *software              `json:"c8y_Firmware"`
+	Config   json.RawMessage        `json:"c8y_DownloadConfigFile"`
+	Profile  *struct {
+		Firmware *software  `json:"firmware"`
+		Software []software `json:"software"`
+	} `json:"c8y_DeviceProfile"`
 }
 
 func (a *agent) request(method, path string, body, answer any) error {
@@ -60,6 +78,9 @@ func (a *agent) request(method, path string, body, answer any) error {
 func (a *agent) run() {
 	for {
 		time.Sleep(300 * time.Millisecond)
+		if err := a.bulk(); err != nil {
+			log.Print(err)
+		}
 		var found struct{ Operations []operation }
 		if err := a.request(http.MethodGet, "/devicecontrol/operations?status=PENDING&pageSize=200", nil, &found); err != nil {
 			log.Print(err)
@@ -115,12 +136,130 @@ func (a *agent) execute(op operation, name string) {
 		}
 	case op.Restart != nil:
 		time.Sleep(4 * time.Second)
+	case op.Config != nil:
+		time.Sleep(time.Second)
+	case op.Software != nil, op.Firmware != nil, op.Profile != nil:
+		time.Sleep(2 * time.Second)
+		if op.Profile != nil {
+			op.Software, op.Firmware = op.Profile.Software, op.Profile.Firmware
+		}
+		if err := a.install(op); err != nil {
+			body["status"], body["failureReason"] = "FAILED", err.Error()
+		}
 	default:
-		body["status"], body["failureReason"] = "FAILED", "The simulated device only knows c8y_Command and c8y_Restart"
+		body["status"], body["failureReason"] = "FAILED", "The simulated device does not know this operation"
 	}
 	if err := a.update(op, body); err != nil {
 		log.Print(err)
 	}
+}
+
+// install changes the software and the firmware in the JSON of the device
+func (a *agent) install(op operation) error {
+	a.changing.Lock()
+	defer a.changing.Unlock()
+	path := "/inventory/managedObjects/" + op.DeviceID
+	var device struct {
+		Software []software `json:"c8y_SoftwareList"`
+	}
+	if err := a.request(http.MethodGet, path, nil, &device); err != nil {
+		return err
+	}
+	for _, item := range op.Software {
+		found := slices.ContainsFunc(device.Software, func(s software) bool { return s.Name == item.Name })
+		if item.Action == "delete" && !found {
+			return fmt.Errorf("%s is not installed", item.Name)
+		}
+		device.Software = slices.DeleteFunc(device.Software, func(s software) bool { return s.Name == item.Name })
+		if item.Action != "delete" {
+			item.Action = ""
+			device.Software = append(device.Software, item)
+		}
+	}
+	body := map[string]any{"c8y_SoftwareList": device.Software}
+	if op.Firmware != nil {
+		body["c8y_Firmware"] = op.Firmware
+	}
+	return a.request(http.MethodPut, path, body, nil)
+}
+
+// bulk creates the operations of bulk operations, and counts their results
+func (a *agent) bulk() error {
+	var found struct {
+		BulkOperations []struct {
+			ID        string                     `json:"id"`
+			GroupID   string                     `json:"groupId"`
+			Prototype map[string]json.RawMessage `json:"operationPrototype"`
+			Status    string                     `json:"generalStatus"`
+			Progress  *struct{ All int }         `json:"progress"`
+		} `json:"bulkOperations"`
+	}
+	if err := a.request(http.MethodGet, "/devicecontrol/bulkoperations?pageSize=100", nil, &found); err != nil {
+		return err
+	}
+	for _, bulk := range found.BulkOperations {
+		path := "/devicecontrol/bulkoperations/" + bulk.ID
+		if bulk.Progress == nil {
+			var children struct {
+				References []struct {
+					ManagedObject struct{ ID, Name string } `json:"managedObject"`
+				} `json:"references"`
+			}
+			if err := a.request(http.MethodGet, "/inventory/managedObjects/"+bulk.GroupID+"/childAssets?pageSize=2000", nil, &children); err != nil {
+				return err
+			}
+			for _, child := range children.References {
+				body := map[string]any{"deviceId": child.ManagedObject.ID, "deviceName": child.ManagedObject.Name, "bulkOperationId": bulk.ID}
+				for name, value := range bulk.Prototype {
+					body[name] = value
+				}
+				if err := a.request(http.MethodPost, "/devicecontrol/operations", body, nil); err != nil {
+					return err
+				}
+			}
+			if err := a.request(http.MethodPut, path, map[string]any{"generalStatus": "EXECUTING", "progress": map[string]int{"all": len(children.References)}}, nil); err != nil {
+				return err
+			}
+			continue
+		}
+		if bulk.Status != "EXECUTING" {
+			continue
+		}
+		var operations struct{ Operations []struct{ Status string } }
+		if err := a.request(http.MethodGet, "/devicecontrol/operations?pageSize=2000&bulkOperationId="+bulk.ID, nil, &operations); err != nil {
+			return err
+		}
+		progress := map[string]int{"all": bulk.Progress.All}
+		for _, op := range operations.Operations {
+			progress[strings.ToLower(op.Status)]++
+		}
+		status := "EXECUTING"
+		if progress["successful"]+progress["failed"] >= bulk.Progress.All {
+			status = "SUCCESSFUL"
+			if progress["failed"] > 0 {
+				status = "FAILED"
+			}
+		}
+		if err := a.request(http.MethodPut, path, map[string]any{"generalStatus": status, "progress": progress}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// countAlarms updates the numbers of active alarms of a device, as a tenant does
+func (a *agent) countAlarms(device string) error {
+	a.changing.Lock()
+	defer a.changing.Unlock()
+	var found struct{ Alarms []struct{ Severity string } }
+	if err := a.request(http.MethodGet, "/alarm/alarms?pageSize=2000&status=ACTIVE&source="+device, nil, &found); err != nil {
+		return err
+	}
+	count := map[string]int{"critical": 0, "major": 0, "minor": 0, "warning": 0}
+	for _, alarm := range found.Alarms {
+		count[strings.ToLower(alarm.Severity)]++
+	}
+	return a.request(http.MethodPut, "/inventory/managedObjects/"+device, map[string]any{"c8y_ActiveAlarmsStatus": count}, nil)
 }
 
 // shell returns the simulated output of a command

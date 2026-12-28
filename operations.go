@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,17 +17,181 @@ import (
 // followTime is how long the result of an operation is awaited. A device can be offline for days
 const followTime = 10 * time.Minute
 
-// operationKind is one line in the menu of operations
-type operationKind struct {
-	name, fragment string
-	body           []field // nil if the user writes it
+// opTarget gets an operation: devices, or one group for a bulk operation
+type opTarget struct {
+	rows  []Row
+	group bool
 }
 
-var operationKinds = []operationKind{
-	{name: "Shell command", fragment: "c8y_Command"},
-	{name: "Restart", fragment: "c8y_Restart", body: []field{
-		{"description", json.RawMessage(`"Restart device"`)}, {"c8y_Restart", json.RawMessage("{}")}}},
-	{name: "Your own JSON", fragment: ""},
+func (o opTarget) list() list {
+	if o.group {
+		return deviceGroupsList
+	}
+	return devicesList
+}
+
+// note says how many devices do not list the operation
+func (o opTarget) note(fragment string) string {
+	if n := len(notSupported(o.rows, fragment)); n > 0 && !o.group {
+		if len(o.rows) == 1 {
+			return "not supported"
+		}
+		return fmt.Sprintf("not supported by %d of %d", n, len(o.rows))
+	}
+	return ""
+}
+
+func (m *model) operationMenu() []menuItem {
+	device := func(l list, label string) formField {
+		return formField{name: label, label: strings.ToUpper(label[:1]) + label[1:], kind: rowsField, from: l, needed: true}
+	}
+	versionOf := func(name string) func(f *form) (*Group, error) {
+		return func(f *form) (*Group, error) {
+			row := f.row(name)
+			if row.ID == "" {
+				return nil, errors.New("first choose the " + name)
+			}
+			group := byID(row)
+			return &group, nil
+		}
+	}
+	target := m.opTarget
+	item := func(label, fragment string, do func() tea.Cmd) menuItem {
+		return menuItem{label: label, note: target.note(fragment), do: do}
+	}
+	items := []menuItem{
+		item("Shell command", "c8y_Command", func() tea.Cmd { m.openShell(); return nil }),
+		item("Restart", "c8y_Restart", func() tea.Cmd {
+			return m.sendTo("Restart", []field{{"description", marshal("Restart device")}, {"c8y_Restart", json.RawMessage("{}")}})
+		}),
+		item("Install software", "c8y_SoftwareUpdate", func() tea.Cmd {
+			version := device(softwareVersionsList, "version")
+			version.query = versionOf("software")
+			m.ask(form{title: "Install software on " + m.targetName(target), fields: []formField{device(softwareList, "software"), version}, done: func(f *form) tea.Cmd {
+				software, version := f.row("software"), f.row("version")
+				entry := map[string]string{"name": software.Title, "version": version.Title, "url": gjson.GetBytes(version.Doc, "c8y_Software.url").String(), "action": "install"}
+				if kind := gjson.GetBytes(software.Doc, "softwareType").String(); kind != "" {
+					entry["softwareType"] = kind
+				}
+				label := "Install " + software.Title + " " + version.Title
+				return m.sendTo(label, []field{{"description", marshal(label)}, {"c8y_SoftwareUpdate", marshal([]any{entry})}})
+			}})
+			return nil
+		}),
+	}
+	if !target.group {
+		items = append(items, item("Remove software", "c8y_SoftwareUpdate", m.removeSoftware))
+	}
+	return append(items,
+		item("Update the firmware", "c8y_Firmware", func() tea.Cmd {
+			version := device(firmwareVersionsList, "version")
+			version.query = versionOf("firmware")
+			m.ask(form{title: "Update the firmware of " + m.targetName(target), fields: []formField{device(firmwareList, "firmware"), version}, done: func(f *form) tea.Cmd {
+				firmware, version := f.row("firmware"), f.row("version")
+				label := "Update the firmware to " + firmware.Title + " " + version.Title
+				return m.sendTo(label, []field{{"description", marshal(label)}, {"c8y_Firmware", marshal(map[string]string{
+					"name": firmware.Title, "version": version.Title, "url": gjson.GetBytes(version.Doc, "c8y_Firmware.url").String()})}})
+			}})
+			return nil
+		}),
+		item("Send a configuration", "c8y_DownloadConfigFile", func() tea.Cmd {
+			return m.pickRows("Choose the configuration", configurationList, nil, false, "", func(rows []Row) tea.Cmd {
+				doc := gjson.ParseBytes(rows[0].Doc)
+				label := "Send the configuration " + rows[0].Title
+				body := map[string]string{"url": doc.Get("url").String(), "type": doc.Get("configurationType").String(), "name": doc.Get("name").String()}
+				return m.sendTo(label, []field{{"description", marshal(label)}, {"c8y_DownloadConfigFile", marshal(body)}})
+			})
+		}),
+		item("Apply a device profile", "c8y_DeviceProfile", func() tea.Cmd {
+			return m.pickRows("Choose the device profile", profilesList, nil, false, "", func(rows []Row) tea.Cmd {
+				profile := gjson.GetBytes(rows[0].Doc, "c8y_DeviceProfile")
+				if !profile.Exists() {
+					return m.notify(noticeError, rows[0].Title+" is empty")
+				}
+				label := "Apply the profile " + rows[0].Title
+				return m.sendTo(label, []field{{"description", marshal(label)}, {"profileId", marshal(rows[0].ID)}, {"profileName", marshal(rows[0].Title)},
+					{"c8y_DeviceProfile", json.RawMessage(profile.Raw)}})
+			})
+		}),
+		item("Your own JSON", "", func() tea.Cmd {
+			text := []byte("{\n  \"description\": \"\",\n  \"c8y_Example\": {}\n}\n")
+			return m.openEditor(draft{list: devicesList, operation: true, target: target, before: text, text: text})
+		}))
+}
+
+// removeSoftware shows what is installed on the devices. A device only gets what it has
+func (m *model) removeSoftware() tea.Cmd {
+	target := m.opTarget
+	installed := func(device Row) []gjson.Result { return gjson.GetBytes(device.Doc, "c8y_SoftwareList").Array() }
+	key := func(item gjson.Result) string { return item.Get("name").String() + "\n" + item.Get("version").String() }
+	var rows []Row
+	at := map[string]int{}
+	for _, device := range target.rows {
+		for _, item := range installed(device) {
+			i, ok := at[key(item)]
+			if !ok {
+				i = len(rows)
+				at[key(item)] = i
+				rows = append(rows, Row{ID: key(item), Title: text(item, "name"), Name: text(item, "version"), Doc: []byte("0")})
+			}
+			n, _ := strconv.Atoi(string(rows[i].Doc))
+			rows[i].Doc = []byte(strconv.Itoa(n + 1))
+		}
+	}
+	if len(rows) == 0 {
+		return m.notify(noticeInfo, "No software is in the JSON of "+m.targetName(target))
+	}
+	if len(target.rows) > 1 {
+		for i := range rows {
+			rows[i].Name += fmt.Sprintf("  on %s", rows[i].Doc)
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b Row) int { return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)) })
+	return m.pickOf("Remove software from "+m.targetName(target), softwareList, rows, true, func(picked []Row) tea.Cmd {
+		var commands []Command
+		label := "Remove " + quote(picked, "software package")
+		for _, device := range target.rows {
+			var entries []any
+			for _, item := range installed(device) {
+				if slices.ContainsFunc(picked, func(r Row) bool { return r.ID == key(item) }) {
+					entries = append(entries, map[string]string{"name": item.Get("name").String(), "version": item.Get("version").String(), "action": "delete"})
+				}
+			}
+			if len(entries) == 0 {
+				continue
+			}
+			body := []field{{"description", marshal(label)}, {"c8y_SoftwareUpdate", marshal(entries)}}
+			i := slices.IndexFunc(commands, func(c Command) bool { return string(object(c.Body)) == string(object(body)) })
+			if i < 0 {
+				i = len(commands)
+				commands = append(commands, Command{Kind: sendOperation, List: devicesList, Label: label, Body: body})
+			}
+			commands[i].Rows = append(commands[i].Rows, device)
+		}
+		m.confirm(&job{list: devicesList, commands: commands})
+		return nil
+	})
+}
+
+// sendTo shows the dialog for an operation. For a group, c8y creates a bulk operation
+func (m *model) sendTo(label string, body []field, preview ...string) tea.Cmd {
+	if !m.opTarget.group {
+		j := m.operationJob(label, body)
+		j.commands[0].Preview = preview
+		m.confirm(j)
+		return nil
+	}
+	group := m.opTarget.rows[0]
+	m.ask(form{title: "Bulk operation for " + group.Title, fields: []formField{
+		{name: "start", label: "Start in minutes", value: "1", needed: true, check: isNumber},
+		{name: "ramp", label: "Seconds between two devices", value: "1", needed: true, check: isSeconds},
+	}, note: label, done: func(f *form) tea.Cmd {
+		c := Command{Do: []string{"bulkoperations", "create", "--group", placeholder, "--startDate", f.value("start") + "m", "--creationRampSec", f.value("ramp"),
+			"--operation", string(object(body))}, Rows: []Row{group}, Sign: symAdd, Preview: preview,
+			Say: fmt.Sprintf("Send %q to all devices of %%s", clean(label)), Past: fmt.Sprintf("Created the bulk operation %q for %%s", clean(label))}
+		return m.run(deviceGroupsList, c)
+	}})
+	return nil
 }
 
 // sent is an operation which was created for a device
@@ -46,19 +212,12 @@ type (
 )
 
 // startOperation opens the menu, or directly the shell command
-func (m *model) startOperation(rows []Row, shell bool) tea.Cmd {
-	switch {
-	case !m.session.canUpdate():
-		return m.readOnly()
-	case len(rows) == 0:
-		return nil
-	case m.anyBusy(devicesList, rows):
-		return m.notify(noticeInfo, "These are still being changed")
-	}
-	m.opTargets, m.opCursor, m.scroll = rows, 0, 0
-	m.popup = operationPopup
+func (m *model) startOperation(target opTarget, shell bool) tea.Cmd {
+	m.opTarget = target
 	if shell {
 		m.openShell()
+	} else {
+		m.openMenu("Send to "+m.targetName(target), m.operationMenu())
 	}
 	return nil
 }
@@ -76,34 +235,9 @@ func notSupported(rows []Row, fragment string) []Row {
 	})
 }
 
-func (m *model) operationKey(key string) tea.Cmd {
-	switch key {
-	case "up", "k":
-		m.opCursor = max(0, m.opCursor-1)
-	case "down", "j":
-		m.opCursor = min(len(operationKinds)-1, m.opCursor+1)
-	case "esc", "q":
-		m.popup = noPopup
-	case "enter", "space":
-		kind := operationKinds[m.opCursor]
-		switch {
-		case kind.fragment == "c8y_Command":
-			m.openShell()
-		case kind.body == nil:
-			m.popup = noPopup
-			text := []byte("{\n  \"description\": \"\",\n  \"c8y_Example\": {}\n}\n")
-			return m.openEditor(draft{list: devicesList, operation: true, targets: m.opTargets, before: text, text: text})
-		default:
-			m.popup = noPopup
-			m.confirm(m.operationJob(kind.name, kind.body))
-		}
-	}
-	return nil
-}
-
 func (m *model) operationJob(label string, body []field) *job {
 	return &job{list: devicesList, commands: []Command{{
-		Kind: sendOperation, List: devicesList, Label: label, Rows: m.opTargets, Body: body,
+		Kind: sendOperation, List: devicesList, Label: label, Rows: m.opTarget.rows, Body: body,
 	}}}
 }
 
@@ -122,11 +256,8 @@ func (m *model) editedOperation(d draft) tea.Cmd {
 	if err != nil {
 		return m.keepDraft(d, err)
 	}
-	m.opTargets = d.targets
-	j := m.operationJob(operationTitle(d.text), body)
-	j.commands[0].Preview = diff("", string(pretty(object(body))))
-	m.confirm(j)
-	return nil
+	m.opTarget = d.target
+	return m.sendTo(operationTitle(d.text), body, diff("", string(pretty(object(body))))...)
 }
 
 func (m *model) shellKey(key, text string) tea.Cmd {
@@ -151,12 +282,11 @@ func (m *model) shellKey(key, text string) tea.Cmd {
 		if n := len(m.shellHistory); n == 0 || m.shellHistory[n-1] != command {
 			m.shellHistory = append(m.shellHistory, command)
 		}
-		j := m.operationJob("$ "+command, []field{
+		m.popup = noPopup
+		return m.sendTo("$ "+command, []field{
 			{"description", marshal("Shell command: " + command)},
 			{"c8y_Command", marshal(map[string]string{"text": command})},
 		})
-		m.popup = noPopup
-		m.confirm(j)
 	default:
 		if value, ok := editText(m.shell, key, text); ok {
 			m.shell = value
@@ -167,40 +297,48 @@ func (m *model) shellKey(key, text string) tea.Cmd {
 
 // operationsSent reads the output of c8y: one operation on each line. A device without one got
 // no operation
-func (m *model) operationsSent(j *job, output string) tea.Cmd {
-	cmd := j.commands[0]
-	created := map[string]Item{}
-	for line := range strings.Lines(output) {
-		doc := []byte(strings.TrimSpace(line))
-		if device := gjson.GetBytes(doc, "deviceId").String(); device != "" {
-			created[device] = Item{ID: gjson.GetBytes(doc, "id").String(), Status: gjson.GetBytes(doc, "status").String(), Doc: doc}
+func (m *model) operationsSent(j *job) tea.Cmd {
+	missing := 0
+	var err error
+	for i, cmd := range j.commands {
+		created := map[string]Item{}
+		if i < len(j.errs) {
+			err = cmp.Or(err, j.errs[i])
+			for line := range strings.Lines(j.outputs[i]) {
+				doc := []byte(strings.TrimSpace(line))
+				if device := gjson.GetBytes(doc, "deviceId").String(); device != "" {
+					created[device] = Item{ID: gjson.GetBytes(doc, "id").String(), Status: gjson.GetBytes(doc, "status").String(), Doc: doc}
+				}
+			}
 		}
-	}
-	var missing []Row
-	for _, row := range cmd.Rows {
-		if item, ok := created[row.ID]; ok {
-			j.sent = append(j.sent, sent{row, item})
-		} else {
-			missing = append(missing, row)
+		open := cmd
+		open.Rows = nil
+		for _, row := range cmd.Rows {
+			if item, ok := created[row.ID]; ok {
+				j.sent = append(j.sent, sent{row, item})
+			} else {
+				open.Rows = append(open.Rows, row)
+			}
+		}
+		if len(open.Rows) > 0 {
+			j.open = append(j.open, open)
+			missing += len(open.Rows)
 		}
 	}
 	j.state = jobDone
 	if m.session.Dry {
-		return tea.Batch(m.notify(noticeGood, "Dry run, nothing was sent: "+cmd.Sentence()), m.nextJob())
+		j.open = nil
+		return tea.Batch(m.notify(noticeGood, "Dry run, nothing was sent: "+j.sentence()), m.nextJob())
 	}
 	var note tea.Cmd
-	if len(missing) > 0 || j.errs[0] != nil {
+	if missing > 0 || err != nil {
 		j.state = jobFailed
-		if len(missing) > 0 {
-			open := cmd
-			open.Rows = missing
-			j.open = []Command{open}
-			if j.errs[0] != nil {
-				j.problems = append(j.problems, "Look at the operations of these devices before you try again, as one could have been created")
-			}
+		if missing > 0 && err != nil {
+			j.problems = append(j.problems, "Look at the operations of these devices before you try again, as one could have been created")
 		}
-		note = m.notify(noticeError, fmt.Sprintf("Not sent to %s. Press c for details", plural(len(missing), "device")))
+		note = m.notify(noticeError, fmt.Sprintf("Not sent to %s. Press c for details", plural(missing, "device")))
 	}
+	m.othersOld(j.list)
 	for _, s := range j.sent {
 		m.outdated(devicesList, s.row.ID)
 	}
@@ -284,7 +422,7 @@ func (m *model) resultKey(key string) tea.Cmd {
 			rows = append(rows, s.row)
 		}
 		m.popup = noPopup
-		return m.startOperation(rows, true)
+		return m.startOperation(opTarget{rows: rows}, true)
 	case "c":
 		m.showCommands, m.scroll = !m.showCommands, 0
 	case "esc", "enter", "q":

@@ -3,11 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/tidwall/gjson"
 )
 
 // maxReads is the number of requests for the groups of single rows at the same time
@@ -30,8 +33,10 @@ const (
 	confirmPopup
 	changesPopup
 	helpPopup
-	draftPopup     // a text which can't be used
-	operationPopup // the kind of operation
+	draftPopup // a text which can't be used
+	menuPopup  // actions or lists
+	formPopup
+	rowsPopup // rows of another list
 	shellPopup
 	resultPopup // the results of operations
 	itemPopup   // the JSON of an alarm or operation
@@ -73,8 +78,10 @@ type model struct {
 	width   int
 	height  int
 	theme   theme
-	pages   [5]*page
+	pages   [listCount]*page
 	list    list
+	last    []list  // the list of each area which was shown the last time
+	trail   []place // the way back from a list which was opened from a row
 	focus   focus
 	popup   popup
 
@@ -83,12 +90,16 @@ type model struct {
 	groups  groupList
 	want    map[string]bool
 
-	pick groupList
+	pick   groupList
+	form   *form
+	menu   *menu
+	picker *picker
 
 	// The dialog
 	proposed   *job
-	retries    *job // the failed job which the proposed one repeats
-	yes        bool // the button with the focus
+	retries    *job   // the failed job which the proposed one repeats
+	yes        bool   // the button with the focus
+	typed      string // the number which is typed to delete many rows
 	fromPopup  popup
 	scroll     int
 	scrollable int // number of lines which don't fit, set by View
@@ -108,8 +119,7 @@ type model struct {
 	// openEditor is another function in tests
 	openEditor func(draft) tea.Cmd
 
-	opTargets    []Row
-	opCursor     int
+	opTarget     opTarget
 	shell        string
 	shellHistory []string
 	shellAt      int
@@ -145,6 +155,9 @@ func newModel(backend Backend, session Session) *model {
 		treeStates: map[string]*treeState{}, copyText: copyToClipboard}
 	for i := range m.pages {
 		m.pages[i] = newPage(list(i), backend)
+	}
+	for _, area := range areas {
+		m.last = append(m.last, area.lists[0])
 	}
 	return m
 }
@@ -186,10 +199,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case afterMsg:
 		msg.job.after, msg.job.afterErr = msg.doc, msg.err
 		if l := msg.job.list; msg.err == nil && l.remote() {
-			m.pages[l].replace(inventoryRow(l, msg.doc))
+			m.pages[l].replace(makeRow(l, msg.doc))
 		}
+	case verifiedMsg:
+		msg.job.checked, msg.job.still = true, msg.open
+		if msg.err != nil {
+			msg.job.problems = append(msg.job.problems, "The result was not checked: "+clean(msg.err.Error()))
+		}
+	case partMsg:
+		m.partRead(msg)
+	case allMsg:
+		cmd = m.allRead(msg)
 	case searchMsg:
-		if p := m.pages[msg.list]; msg.typed == p.typed {
+		if p := msg.page; msg.typed == p.typed {
 			cmd = p.load()
 		}
 	case restMsg:
@@ -220,22 +242,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd = tea.Batch(cmd, m.pressEarly())
 	check := m.checkJob()
 	m.page().scrollTo(m.listRows())
-	return m, tea.Batch(cmd, check, m.page().findMore(m.listRows()), m.readMembers(), m.readDetail(), m.animate())
+	return m, tea.Batch(cmd, check, m.findMore(), m.readMembers(), m.readDetail(), m.readPart(), m.animate())
 }
 
 // loaded stores an answer of the backend, if it is not from before a reload
 func (m *model) loaded(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case rowsMsg:
-		p := m.pages[msg.list]
+		p := msg.page
 		if msg.gen != p.gen {
 			return nil
 		}
-		p.loading, p.loadErr = false, msg.err
+		p.loading, p.loadErr, p.loadedAt = false, msg.err, m.now()
 		if msg.err != nil {
 			return m.notify(noticeError, fmt.Sprintf("Could not load the %ss: %s", p.rowNoun(), msg.err))
 		}
-		p.more, p.searching = msg.more, p.list.remote() && msg.text != p.search
+		p.more, p.searching = msg.more, p.list.searches() && msg.text != p.search
 		if msg.next {
 			p.addRows(msg.rows)
 		} else {
@@ -304,9 +326,12 @@ func (m *model) readMembers() tea.Cmd {
 func (m *model) working() bool {
 	p := m.page()
 	if m.focus == onPage {
-		if d := m.details[m.open.key]; d != nil && d.loading {
+		if d := m.details[m.open.key]; d != nil && (d.loading || (d.parts[m.open.section] != nil && d.parts[m.open.section].loading)) {
 			return true
 		}
+	}
+	if m.popup == rowsPopup && (m.picker.loading || m.picker.searching) {
+		return true
 	}
 	following := slices.ContainsFunc(m.jobs, func(j *job) bool { return j.unfinished() > 0 && !m.now().After(j.followUntil) })
 	return p.loading || p.searching || p.waiting() || len(p.reading) > 0 || m.current() != nil || m.preparing != "" || following
@@ -351,8 +376,12 @@ func (m *model) key(key, text string) tea.Cmd {
 		return m.changesKey(key)
 	case draftPopup:
 		return m.draftKey(key)
-	case operationPopup:
-		return m.operationKey(key)
+	case menuPopup:
+		return m.menuKey(key, text)
+	case formPopup:
+		return m.formKey(key, text)
+	case rowsPopup:
+		return m.pickerKey(key, text)
 	case shellPopup:
 		return m.shellKey(key, text)
 	case resultPopup:
@@ -376,7 +405,7 @@ func (m *model) key(key, text string) tea.Cmd {
 		switch {
 		case key == "esc":
 			m.early = nil
-		case len(m.early) == 0 && slices.Contains([]string{"/", "q", "?", "1", "2", "3", "4", "5"}, key):
+		case len(m.early) == 0 && slices.Contains([]string{"/", "q", "?", ":", "1", "2", "3", "4", "tab", "shift+tab"}, key):
 			// these are not for a row
 		default:
 			// otherwise the key would be for a row of the last search. After enter, all keys are
@@ -398,12 +427,16 @@ func (m *model) key(key, text string) tea.Cmd {
 
 // pressEarly does the keys which had to wait
 func (m *model) pressEarly() tea.Cmd {
-	if len(m.early) == 0 || m.page().stale() {
+	p := m.page()
+	if m.popup == rowsPopup {
+		p = m.picker.page
+	}
+	if len(m.early) == 0 || p.stale() {
 		return nil
 	}
 	keys := m.early
 	m.early = nil
-	if m.page().loadErr != nil || len(m.page().shown) == 0 {
+	if p.loadErr != nil || len(p.shown) == 0 {
 		return nil
 	}
 	var cmds []tea.Cmd
@@ -420,6 +453,14 @@ func (m *model) paste(text string) tea.Cmd {
 		m.shell += text
 	case m.popup == pickPopup:
 		m.pick = groupList{filter: m.pick.filter + text}
+	case m.popup == menuPopup:
+		m.menu.groupList = groupList{filter: m.menu.filter + text}
+	case m.popup == rowsPopup:
+		return m.picker.setSearch(m.picker.search + text)
+	case m.popup == formPopup:
+		if field := &m.form.fields[m.form.at]; field.kind == textField {
+			field.value += text
+		}
 	case m.openTree() != nil:
 		if v := m.openTree(); v.typing {
 			m.treeKey(v, "", text)
@@ -431,6 +472,16 @@ func (m *model) paste(text string) tea.Cmd {
 		return m.page().setSearch(m.page().search + text)
 	}
 	return nil
+}
+
+// findMore reads more rows if the end is near
+func (m *model) findMore() tea.Cmd {
+	cmd := m.page().findMore(m.listRows())
+	if m.popup == rowsPopup {
+		m.picker.offset = m.picker.cursor
+		cmd = tea.Batch(cmd, m.picker.findMore(findSize/4))
+	}
+	return cmd
 }
 
 // quit waits for the command which runs, as it can't be taken back. The second time it leaves
@@ -489,9 +540,14 @@ func (m *model) listKey(key string) tea.Cmd {
 		switch {
 		case p.search != "":
 			return p.setSearch("")
-		case p.only != nil:
+		case p.only != nil && len(m.trail) == 0:
 			return p.showOnly(nil)
+		case p.filtered() && len(m.trail) == 0:
+			return p.setFilter(p.list.spec().usualFilter())
 		default:
+			if len(p.marked) == 0 && len(m.trail) > 0 {
+				return m.back()
+			}
 			p.marked = map[string]Row{}
 		}
 	case "space":
@@ -501,6 +557,19 @@ func (m *model) listKey(key string) tea.Cmd {
 		}
 	case "a":
 		p.markShown()
+		if p.more && len(p.marked) > 0 {
+			return m.notify(noticeInfo, fmt.Sprintf("Selected the %d which are loaded. A selects all matches", len(p.marked)))
+		}
+	case "A":
+		return m.selectAll()
+	case ":":
+		m.listMenu()
+	case "x":
+		return m.actionMenu(p.list, p.selection())
+	case "tab", "right", "]":
+		return m.showNext(1)
+	case "shift+tab", "left", "[":
+		return m.showNext(-1)
 	case "c":
 		m.popup, m.scroll = changesPopup, 0
 	case "?":
@@ -510,70 +579,215 @@ func (m *model) listKey(key string) tea.Cmd {
 	case "r":
 		p.member = map[string][]string{}
 		return p.load()
-	case "1", "2", "3", "4", "5":
-		return m.show(list(key[0] - '1'))
-	case "v":
-		if rows := p.selection(); len(rows) == 1 {
-			m.openRow(p.list, rows[0], jsonSection)
-		} else if len(rows) > 1 {
-			return m.notify(noticeInfo, "The JSON is shown for one at a time")
-		}
-	case "s", "o":
-		if p.list != devicesList {
-			return m.notify(noticeInfo, "Operations are only for devices")
-		}
-		return m.startOperation(p.selection(), key == "s")
+	case "1", "2", "3", "4":
+		return m.show(m.last[key[0]-'1'])
 	case "f":
-		if p.list == devicesList {
-			return tea.Batch(m.show(deviceGroupsList), m.notify(noticeInfo, "Enter shows the devices of a group"))
-		}
-		if p.list == deviceGroupsList {
-			return nil
+		if p.list.remote() {
+			return m.askFilter()
 		}
 		if len(p.groups) == 0 {
 			return m.notify(noticeError, fmt.Sprintf("The %ss are not loaded. Press r to reload", p.groupNoun()))
 		}
 		m.popup, m.pick = pickPopup, groupList{}
-	case "g", "enter", "tab", "right":
+	case "enter":
 		if p.list.remote() {
-			return m.enterRow(key)
+			return m.enterRow()
 		}
 		return m.openPanel()
-	case "e", "d":
-		if key == "e" && (p.list.remote() || p.list == tenantsList) {
-			return m.startEdit(p.list, p.selection(), "")
+	default:
+		if cmd, ok := m.startKey(p.list, key, p.selection()); ok {
+			return cmd
 		}
-		return m.setEnabled(key == "e")
 	}
 	return nil
 }
 
-// enterRow opens the page of a device, or the devices of a group
-func (m *model) enterRow(key string) tea.Cmd {
+// enterRow opens what is in a row: its page, or a list
+func (m *model) enterRow() tea.Cmd {
 	p := m.page()
-	if key == "g" || p.cursor >= len(p.shown) {
+	if p.cursor >= len(p.shown) {
 		return nil
 	}
 	row := p.shown[p.cursor]
-	if p.list == devicesList {
-		m.openRow(p.list, row, overviewSection)
+	group := byID(row)
+	switch p.list {
+	case deviceGroupsList:
+		return m.drill(devicesList, &group)
+	case smartGroupsList:
+		group = Group{Name: row.Title, Query: smartQuery(gjson.GetBytes(row.Doc, "c8y_DeviceQueryString").String())}
+		return m.drill(devicesList, &group)
+	case softwareList:
+		return m.drill(softwareVersionsList, &group)
+	case firmwareList:
+		return m.drill(firmwareVersionsList, &group)
+	case rolesList:
+		return m.drill(permissionsList, &group)
+	case bulkOperationsList:
+		group.Flag = "bulkOperationId"
+		return m.drill(operationsList, &group)
+	}
+	m.openRow(p.list, row, overviewSection)
+	return nil
+}
+
+// place is where the user was before a list was opened from a row
+type place struct {
+	list   list
+	open   *openPage
+	only   *Group
+	search string
+}
+
+// drill shows another list, limited to one row. Escape comes back
+func (m *model) drill(l list, only *Group) tea.Cmd {
+	from := m.page()
+	m.trail = append(m.trail, place{m.list, m.open, from.only, from.search})
+	m.list, m.focus, m.open = l, onList, nil
+	p := m.pages[l]
+	p.search, p.searching, p.filter, p.marked = "", false, l.spec().usualFilter(), map[string]Row{}
+	return p.showOnly(only)
+}
+
+func (m *model) back() tea.Cmd {
+	last := m.trail[len(m.trail)-1]
+	m.trail = m.trail[:len(m.trail)-1]
+	// the next time the list is complete
+	p := m.page()
+	p.only, p.all, p.shown, p.loaded = nil, nil, nil, false
+	m.list, m.open = last.list, last.open
+	if m.open != nil {
+		m.focus = onPage
+	}
+	if p = m.page(); p.loaded {
+		if p.old {
+			return p.load()
+		}
 		return nil
 	}
-	devices := m.pages[devicesList]
-	m.list = devicesList
-	devices.search, devices.searching = "", false
-	return devices.showOnly(&Group{ID: row.ID, Name: row.Title})
+	p.search = last.search
+	return p.showOnly(last.only)
 }
 
 func (m *model) show(l list) tea.Cmd {
 	if !m.leavePanel() {
 		return m.notify(noticeInfo, "First apply the changes with enter, or discard them with escape")
 	}
-	m.list, m.focus, m.open = l, onList, nil
-	if p := m.page(); !p.loaded && !p.loading {
+	m.list, m.focus, m.open, m.trail = l, onList, nil, nil
+	m.last[l.area()] = l
+	if p := m.page(); (!p.loaded || p.old || (p.list.newest() && m.now().Sub(p.loadedAt) > time.Minute)) && !p.loading {
 		return p.load()
 	}
 	return nil
+}
+
+// showNext goes to another list of the same area
+func (m *model) showNext(by int) tea.Cmd {
+	lists := slices.DeleteFunc(slices.Clone(areas[m.list.area()].lists), func(l list) bool { return l.drill() && l != m.list })
+	at := slices.Index(lists, m.list)
+	return m.show(lists[(at+by+len(lists))%len(lists)])
+}
+
+// ---- filter ----
+
+func (p *page) filtered() bool {
+	return !maps.Equal(p.filter, p.list.spec().usualFilter())
+}
+
+func (p *page) setFilter(values map[string]string) tea.Cmd {
+	p.filter = values
+	p.all, p.shown, p.cursor, p.loaded = nil, nil, 0, false
+	return p.load()
+}
+
+func (m *model) askFilter() tea.Cmd {
+	p := m.page()
+	fields := slices.Clone(p.list.spec().filter)
+	if len(fields) == 0 {
+		return m.notify(noticeInfo, "This list has no filter. Press / to search")
+	}
+	for i := range fields {
+		fields[i].value = p.filter[fields[i].name]
+		if fields[i].kind == rowsField && p.only != nil {
+			fields[i].picked = []Row{{ID: p.only.ID, Title: p.only.Label()}}
+		}
+	}
+	m.ask(form{title: "Show only", button: "Show", fields: fields, done: func(f *form) tea.Cmd {
+		values := map[string]string{}
+		for _, field := range f.fields {
+			if field.kind == rowsField {
+				if row := f.row(field.name); row.ID == "" {
+					p.only = nil
+				} else if p.only == nil || p.only.ID != row.ID {
+					group := byID(row)
+					p.only = &group
+				}
+				continue
+			}
+			values[field.name] = strings.TrimSpace(field.value)
+		}
+		return p.setFilter(values)
+	}})
+	return nil
+}
+
+// ---- all matches ----
+
+// allLimit is the number of rows which can be selected at once
+const allLimit = 10_000
+
+type allMsg struct {
+	page *page
+	gen  int
+	rows []Row
+	more bool
+	err  error
+}
+
+// selectAll selects everything which matches the search and the filter, also what is not loaded
+func (m *model) selectAll() tea.Cmd {
+	p := m.page()
+	if !p.more {
+		for _, row := range p.shown {
+			p.marked[row.ID] = row
+		}
+		return nil
+	}
+	m.preparing = "Reading all matches"
+	gen, backend := p.gen, p.backend
+	q := p.query(1, 2000)
+	return func() tea.Msg {
+		msg := allMsg{page: p, gen: gen, more: true}
+		for msg.more && len(msg.rows) < allLimit && msg.err == nil {
+			var rows []Row
+			rows, msg.more, msg.err = backend.Find(q)
+			msg.rows = append(msg.rows, rows...)
+			q.Page++
+		}
+		return msg
+	}
+}
+
+func (m *model) allRead(msg allMsg) tea.Cmd {
+	m.preparing = ""
+	p := msg.page
+	if msg.gen != p.gen {
+		return nil
+	}
+	if msg.err != nil {
+		return m.notify(noticeError, "Could not read all matches: "+msg.err.Error())
+	}
+	p.gen++ // a page which is read now is not needed any more
+	p.loading, p.more = false, msg.more
+	p.nextPage = len(msg.rows)/p.list.pageSize() + 1
+	p.all = nil
+	p.addRows(msg.rows)
+	for _, row := range p.shown {
+		p.marked[row.ID] = row
+	}
+	if msg.more {
+		return m.notify(noticeError, fmt.Sprintf("Only the first %d are selected. There are more", len(p.marked)))
+	}
+	return m.notify(noticeInfo, fmt.Sprintf("Selected all %s", plural(len(p.marked), p.rowNoun())))
 }
 
 func (m *model) readOnly() tea.Cmd {
@@ -758,11 +972,39 @@ func (m *model) pickKey(key, text string) tea.Cmd {
 }
 
 func (m *model) confirm(j *job) {
-	m.proposed, m.retries, m.yes = j, nil, false
+	m.proposed, m.retries, m.yes, m.typed = j, nil, false, ""
 	m.fromPopup, m.popup, m.scroll = m.popup, confirmPopup, 0
 }
 
+// typeAbove is the number of rows from which deleting needs more than one key
+const typeAbove = 10
+
+// mustType returns what the user types to delete many rows
+func (j *job) mustType() string {
+	n := 0
+	for _, cmd := range j.commands {
+		if cmd.Gone {
+			n += len(cmd.Rows)
+		}
+	}
+	if n < typeAbove {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
 func (m *model) confirmKey(key string) tea.Cmd {
+	if want := m.proposed.mustType(); want != "" {
+		switch {
+		case key == "backspace" || (len(key) == 1 && key[0] >= '0' && key[0] <= '9' && len(m.typed) < 6):
+			m.typed, _ = editText(m.typed, key, strings.TrimPrefix(key, "backspace"))
+			return nil
+		case key == "enter" && m.typed == want:
+			return m.accept()
+		case key == "y" || key == "enter" || key == "tab":
+			return nil
+		}
+	}
 	switch key {
 	case "tab", "shift+tab", "left", "right":
 		m.yes = !m.yes
@@ -795,7 +1037,7 @@ func (m *model) accept() tea.Cmd {
 	}
 	m.want = nil
 	// after an operation, the next one is often for the same devices
-	if j.undoes == nil && m.retries == nil && j.commands[0].Kind != sendOperation {
+	if j.undoes == nil && m.retries == nil && !j.sends() {
 		m.pages[j.list].marked = map[string]Row{}
 	}
 	return m.apply(j)
@@ -850,8 +1092,11 @@ func (m *model) wheel(button tea.MouseButton) {
 	switch {
 	case m.popup == pickPopup:
 		m.pick.key(key, "", len(m.pick.match(m.page().groups)))
-	case m.popup == operationPopup:
-		m.operationKey(key)
+	case m.popup == menuPopup:
+		m.menuKey(key, "")
+	case m.popup == rowsPopup:
+		m.pickerKey(key, "")
+	case m.popup == formPopup:
 	case m.popup == itemPopup:
 		m.openTree().move(by)
 	case m.popup != noPopup:
@@ -868,11 +1113,12 @@ func (m *model) wheel(button tea.MouseButton) {
 // ownUserWarning is shown if the user of the session could lose access
 func (m *model) ownUserWarning(commands []Command) string {
 	for _, cmd := range commands {
-		if _, enabled := find(cmd.Body, "enabled"); cmd.Kind != disableUser && !cmd.removes() && !enabled {
+		if _, enabled := find(cmd.Body, "enabled"); cmd.Kind != disableUser && !cmd.removes() && !enabled &&
+			(cmd.Sign != symRemove || (cmd.List != usersList && cmd.List != tenantsList)) {
 			continue
 		}
 		for _, row := range cmd.Rows {
-			if cmd.Kind == unsubscribeApp {
+			if cmd.Kind == unsubscribeApp || cmd.List == tenantsList {
 				if row.ID == m.session.Tenant {
 					return fmt.Sprintf("%s is the tenant of this session.", row.Title)
 				}

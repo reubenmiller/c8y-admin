@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,15 +26,17 @@ func (m *model) sectionName(s section, d *detail) string {
 		}
 		return fmt.Sprintf("%s %d", name, len(items))
 	}
+	name := map[section]string{overviewSection: "Overview", alarmsSection: "Alarms", operationsSection: "Operations", eventsSection: "Events",
+		measurementsSection: "Measurements", softwareSection: "Software", servicesSection: "Services", jsonSection: "JSON"}[s]
 	switch s {
-	case alarmsSection:
-		return count("Alarms", d.items(s))
-	case operationsSection:
-		return count("Operations", d.items(s))
-	case jsonSection:
-		return "JSON"
+	case overviewSection, jsonSection:
+		return name
+	case eventsSection, measurementsSection, servicesSection:
+		if d == nil || d.parts[s] == nil || !d.parts[s].loaded {
+			return name
+		}
 	}
-	return "Overview"
+	return count(name, d.items(s))
 }
 
 func (d *detail) items(s section) []Item {
@@ -43,6 +46,10 @@ func (d *detail) items(s section) []Item {
 		return d.activity.Alarms
 	case s == operationsSection:
 		return d.activity.Operations
+	case s == softwareSection:
+		return d.software
+	case d.parts[s] != nil:
+		return d.parts[s].items
 	}
 	return nil
 }
@@ -61,8 +68,15 @@ func (m *model) pageFrame() []string {
 		f.right = m.spinner() + " " + f.right
 	}
 	line := " "
+	short := 0
+	for _, s := range o.sections() {
+		short += len(m.sectionName(s, d)) + 3
+	}
 	for _, s := range o.sections() {
 		label := " " + m.sectionName(s, d) + " "
+		if short > inner && s != o.section {
+			label = " " + m.sectionName(s, nil) + " "
+		}
 		m.zone(ansi.StringWidth(line)+1, top, ansi.StringWidth(label), 1, func() tea.Cmd { m.goTo(s); return nil })
 		if s == o.section {
 			line += lipgloss.NewStyle().Background(t.chip).Foreground(t.accent).Bold(true).Render(label)
@@ -102,14 +116,25 @@ func (m *model) pageBody() []string {
 	}
 	lines := m.detailError(d)
 	if o.section == overviewSection {
+		if o.key.list.grid() {
+			return append(lines, m.gridOverview(o.key.list, o.row, width)...)
+		}
 		return append(lines, m.overview(o.row, d, width, 5)...)
 	}
 	items := d.items(o.section)
-	if len(items) == 0 && len(lines) == 0 {
-		if o.section == alarmsSection {
-			return note("No active alarms")
+	if p := d.parts[o.section]; p != nil {
+		switch {
+		case p.err != nil:
+			return []string{"  " + fg(t.bad).Render("Could not load: "+clean(p.err.Error()))}
+		case !p.loaded && len(items) == 0:
+			return []string{"  " + m.spinner() + " " + fg(t.subtle).Render("Loading")}
 		}
-		return note(fmt.Sprintf("No operations in the last %d days", activityDays))
+	}
+	if len(items) == 0 && len(lines) == 0 {
+		return note(map[section]string{alarmsSection: "No active alarms", eventsSection: "No events", servicesSection: "No services",
+			operationsSection:   fmt.Sprintf("No operations in the last %d days", activityDays),
+			measurementsSection: fmt.Sprintf("No measurements in the last %d days", activityDays),
+			softwareSection:     "The device does not list its software"}[o.section])
 	}
 	// the cursor is on an item, so an error stays above the items only when there are none
 	if len(items) == 0 {
@@ -117,6 +142,10 @@ func (m *model) pageBody() []string {
 	}
 	lines = nil
 	for i, item := range items {
+		if o.section == measurementsSection || o.section == softwareSection {
+			lines = append(lines, m.valueLine(item, i == o.cursor, m.width-2))
+			continue
+		}
 		lines = append(lines, m.itemLine(item, i == o.cursor, m.width-2))
 	}
 	return lines
@@ -182,15 +211,44 @@ func (m *model) severityStyle(severity string) lipgloss.Style {
 }
 
 func (m *model) statusIcon(status string) (string, lipgloss.Style) {
-	switch status {
-	case "SUCCESSFUL":
+	switch strings.ToUpper(status) {
+	case "SUCCESSFUL", "UP", "ACCEPTED", "ENABLED", "ACTIVE":
 		return symYes, fg(m.theme.good)
-	case "FAILED":
+	case "FAILED", "DOWN", "BLOCKED", "CANCELED", "CANCELLED":
 		return symNo, fg(m.theme.bad)
-	case "EXECUTING":
+	case "EXECUTING", "IN_PROGRESS", "PENDING_ACCEPTANCE":
 		return symSome, fg(m.theme.accent)
+	case "EXECUTING_WITH_ERRORS":
+		return symSome, fg(m.theme.bad)
+	case "DISABLED":
+		return symOff, fg(m.theme.bad)
+	case "CRITICAL", "MAJOR", "MINOR", "WARNING":
+		return symWarn, m.severityStyle(status)
 	}
 	return "·", fg(m.theme.subtle)
+}
+
+// valueLine is one series of measurements, or one software
+func (m *model) valueLine(item Item, cursor bool, width int) string {
+	base, bar := lipgloss.NewStyle(), " "
+	if cursor {
+		base, bar = base.Background(m.theme.row), symBar
+	}
+	subtle := base.Foreground(m.theme.subtle)
+	chart, valueWide, whenWide := 0, 18, 13
+	if item.Values != nil {
+		chart = max(0, min(40, width-70))
+	}
+	if width < 60 || item.Time.IsZero() {
+		whenWide = 0
+	}
+	name := max(8, min(46, width-valueWide-whenWide-chart-6))
+	line := base.Foreground(m.theme.accent).Render(bar) + base.Render(" "+pad(item.Title, name)+" ") + base.Bold(true).Render(pad(item.Value, valueWide))
+	if chart > 0 {
+		line += base.Foreground(m.theme.info).Render(" "+sparkline(item.Values, chart)) + base.Render("  ")
+	}
+	line += subtle.Render(pad(m.ago(item.Time), whenWide))
+	return padStyled(line, width, base)
 }
 
 // itemLine is one alarm or operation
@@ -336,11 +394,12 @@ func (m *model) remotePanel(x, width int) []string {
 		if d != nil && d.loading {
 			f.right = m.spinner()
 		}
-		lines = append([]string{""}, m.overview(row, d, inner-2, 4)...)
-		hints = [][2]string{{"enter", "open"}, {"s", "shell"}, {"e", "edit JSON"}}
-		if p.list == deviceGroupsList {
-			hints = [][2]string{{"enter", "devices"}, {"v", "JSON"}, {"e", "edit JSON"}}
+		if p.list.grid() {
+			lines = append([]string{""}, m.gridOverview(p.list, row, inner-2)...)
+		} else {
+			lines = append([]string{""}, m.overview(row, d, inner-2, 4)...)
 		}
+		hints = [][2]string{{"enter", m.enterLabel()}, {"x", "actions"}, {"v", "JSON"}}
 	} else {
 		f.title = bold.Render(plural(len(rows), p.rowNoun()))
 		lines = []string{""}
@@ -366,11 +425,11 @@ func (m *model) remotePanel(x, width int) []string {
 			if chips := m.alarmChips(total, inner-2, lipgloss.NewStyle()); chips != "" {
 				lines = append(lines, " "+chips)
 			}
-			hints = [][2]string{{"s", "shell"}, {"o", "operation"}}
+		} else if p.list.grid() {
+			lines = append(lines, "")
+			lines = append(lines, m.stateCounts(rows)...)
 		}
-	}
-	if !m.session.canUpdate() {
-		hints = slices.DeleteFunc(hints, func(h [2]string) bool { return h[0] == "s" || h[0] == "o" || h[0] == "e" })
+		hints = [][2]string{{"x", "actions"}, {"esc", "clear the selection"}}
 	}
 	space := height - 2
 	if len(hints) == 0 {
@@ -394,16 +453,21 @@ func (m *model) remotePanel(x, width int) []string {
 
 // ---- popups ----
 
-func (m *model) targetName(rows []Row) string {
-	if len(rows) == 1 {
-		return rows[0].Title
+func (m *model) targetName(target opTarget) string {
+	if target.group {
+		return "the devices of " + target.rows[0].Title
 	}
-	return plural(len(rows), "device")
+	return quote(target.rows, "device")
 }
 
 // operationWarnings are things which are good to know before an operation is sent
 func (m *model) operationWarnings(rows []Row, fragment string) []string {
 	var texts []string
+	// a row of "send again" does not have the JSON of the device
+	rows = slices.DeleteFunc(slices.Clone(rows), func(row Row) bool { return row.Doc == nil })
+	if len(rows) == 0 {
+		return nil
+	}
 	if n := len(notSupported(rows, fragment)); n > 0 {
 		text := fmt.Sprintf("%s does not list %s as a supported operation.", rows[0].Title, fragment)
 		if len(rows) > 1 {
@@ -442,34 +506,48 @@ func (m *model) warnings(texts []string, width int) []string {
 	return lines
 }
 
-func (m *model) operationLines(width int) []string {
+func (m *model) shellLines(width int) []string {
+	if m.opTarget.group {
+		return nil
+	}
 	var lines []string
-	for i, kind := range operationKinds {
-		label := kind.name
-		if kind.fragment != "" {
-			label = pad(label, 18) + kind.fragment
-		} else {
-			label = pad(label, 18) + "opens your editor"
-		}
-		lines = append(lines, m.pickLine(Group{Name: label}, i == m.opCursor, width))
-	}
-	if len(m.opTargets) > 1 {
-		lines = append(lines, "")
-		for _, line := range wrap(titles(m.opTargets), max(6, width-4)) {
-			lines = append(lines, "  "+fg(m.theme.subtle).Render(line))
+	if len(m.opTarget.rows) > 1 {
+		lines = m.rowLines(m.opTarget.rows, width, "  ")
+		for i := range lines {
+			lines[i] = fg(m.theme.subtle).Render(lines[i])
 		}
 	}
-	return append(lines, m.warnings(m.operationWarnings(m.opTargets, operationKinds[m.opCursor].fragment), width)...)
+	return append(lines, m.warnings(m.operationWarnings(m.opTarget.rows, "c8y_Command"), width)...)
 }
 
-func (m *model) shellLines(width int) []string {
-	var lines []string
-	if len(m.opTargets) > 1 {
-		for _, line := range wrap(titles(m.opTargets), max(6, width-4)) {
-			lines = append(lines, "  "+fg(m.theme.subtle).Render(line))
+// rowLines names the rows, but not hundreds of them
+func (m *model) rowLines(rows []Row, width int, indent string) []string {
+	const most = 40
+	// alarms and events often have the same text
+	var names []string
+	count := map[string]int{}
+	for _, row := range rows {
+		if count[row.Title] == 0 {
+			names = append(names, row.Title)
+		}
+		count[row.Title]++
+	}
+	shown := 0
+	for i, name := range names[:min(most, len(names))] {
+		shown += count[name]
+		if n := count[name]; n > 1 {
+			names[i] = fmt.Sprintf("%s (%d times)", name, n)
 		}
 	}
-	return append(lines, m.warnings(m.operationWarnings(m.opTargets, "c8y_Command"), width)...)
+	text := strings.Join(names[:min(most, len(names))], ", ")
+	if shown < len(rows) {
+		text += fmt.Sprintf(" and %d more", len(rows)-shown)
+	}
+	var lines []string
+	for _, line := range wrap(text, max(6, width-len(indent)-2)) {
+		lines = append(lines, indent+line)
+	}
+	return lines
 }
 
 // shellInput shows the end of a long command, as the text is changed there
@@ -545,6 +623,93 @@ func (m *model) sentLines(j *job, width int) []string {
 			lines = append(lines, "  "+fg(t.subtle).Render(line))
 		}
 	}
+	return lines
+}
+
+// stateCounts shows how many of the rows have each state
+func (m *model) stateCounts(rows []Row) []string {
+	count := map[string]int{}
+	var states []string
+	for _, row := range rows {
+		if row.State == "" {
+			continue
+		}
+		if count[row.State]++; count[row.State] == 1 {
+			states = append(states, row.State)
+		}
+	}
+	var lines []string
+	for _, state := range states {
+		icon, style := m.statusIcon(state)
+		lines = append(lines, " "+style.Render(icon)+fmt.Sprintf(" %d %s", count[state], stateText(state)))
+	}
+	return lines
+}
+
+func stateText(state string) string { return strings.ToLower(strings.ReplaceAll(state, "_", " ")) }
+
+// gridOverview has the values of a row, first the ones of the columns
+func (m *model) gridOverview(l list, row Row, width int) []string {
+	t, spec := m.theme, l.spec()
+	var lines []string
+	wide := 12
+	add := func(name, value string) {
+		if value = strings.TrimSpace(value); value == "" {
+			return
+		}
+		for i, line := range wrap(clean(strings.ReplaceAll(value, "\n", " ")), max(6, width-wide-3)) {
+			if i > 0 {
+				name = ""
+			}
+			if i == 6 {
+				lines = append(lines, strings.Repeat(" ", wide+3)+fg(t.subtle).Render("..."))
+				break
+			}
+			lines = append(lines, "  "+fg(t.subtle).Render(pad(name, wide))+" "+line)
+		}
+	}
+	doc := gjson.ParseBytes(row.Doc)
+	if row.State != "" {
+		icon, style := m.statusIcon(row.State)
+		lines = append(lines, "  "+style.Render(icon)+" "+stateText(row.State), "")
+	}
+	if len(row.Title) > width/2 {
+		add(spec.cols[0], row.Title)
+	}
+	same := func(text string) string { return strings.ToLower(strings.ReplaceAll(text, "_", " ")) }
+	shown := map[string]bool{same(row.Title): true, same(row.ID): true, same(row.State): true, same(spec.typed): true}
+	for i, cell := range row.Cells {
+		if i+1 < len(spec.cols) && !shown[same(cell)] && cell != shortAck {
+			add(spec.cols[i+1], cell)
+			shown[same(cell)] = true
+		}
+	}
+	names := map[string]string{"creationTime": "Created", "lastUpdated": "Updated", "owner": "Owner", "type": "Type", "count": "Count", "contextPath": "Path", "key": "Key", "creationRamp": "Ramp", "description": "Description", "status": "Status"}
+	if !row.Time.IsZero() {
+		add(spec.cols[len(spec.cols)-1], row.Time.Local().Format("2006-01-02 15:04")+"  "+m.ago(row.Time))
+	}
+	add("ID", row.ID)
+	doc.ForEach(func(key, value gjson.Result) bool {
+		text := clean(strings.ReplaceAll(value.String(), "\n", " "))
+		name := key.String()
+		if value.IsObject() || value.IsArray() || name == "self" || name == "id" || name == "time" || name == "startDate" || name == "groupId" || shown[same(text)] || (len(text) > 9 && strings.Contains(row.Title, text)) {
+			return true
+		}
+		if value.Type == gjson.Number && len(text) > 12 && strings.Contains(text, ".") {
+			text = strconv.FormatFloat(value.Num, 'g', 6, 64)
+		}
+		if other := names[name]; other != "" {
+			name = other
+			if !row.Time.IsZero() && name == spec.cols[len(spec.cols)-1] {
+				return true // the time of the row
+			}
+		}
+		if at, err := time.Parse(time.RFC3339, text); err == nil {
+			text = at.Local().Format("2006-01-02 15:04") + "  " + m.ago(at)
+		}
+		add(clean(name), text)
+		return true
+	})
 	return lines
 }
 
