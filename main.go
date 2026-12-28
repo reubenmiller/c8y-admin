@@ -49,8 +49,8 @@ func run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	// Leave the commands in the terminal, as the screen is gone now
-	if m, ok := final.(*model); ok && len(m.history) > 0 {
+	// Leave the commands in the terminal if the user wanted to see them
+	if m, ok := final.(*model); ok && m.showCommands && len(m.history) > 0 {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Commands which were run:")
 		for _, line := range m.history {
 			fmt.Fprintln(cmd.ErrOrStderr(), "  "+line)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strings"
@@ -12,9 +13,14 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/reubenmiller/go-c8y-cli/pkg/extsdk"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/applications"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/pagination"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/tenants"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/usergroups"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/usergroups/groupusers"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/users"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/jsonmodels"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -23,29 +29,51 @@ const (
 	devicePrefix = "device_"
 )
 
-// User is one row of the list
-type User struct {
-	ID       string
-	UserName string
-	Name     string
-	Email    string
-	Enabled  bool
+// list is one of the lists which can be shown
+type list int
+
+const (
+	usersList list = iota
+	devicesList
+	tenantsList
+)
+
+// Row is a user or a tenant
+type Row struct {
+	ID    string
+	Title string // user name or tenant id
+	Name  string // first and last name, or company
+	Extra string // email or domain, only used by the filter
+	On    bool   // enabled or active
 }
 
-// Group is a user group (a global role in the web UI)
+// Group is what rows can be in: a user group (a global role in the web UI) for users, and a
+// subscribed application for tenants
 type Group struct {
 	ID   string
 	Name string
+	// SameName is true if there is another one with this name, so only the id is safe to use
+	SameName bool
+}
+
+// Label is the name for the screen, with the id if the name is not enough
+func (g Group) Label() string {
+	if g.SameName {
+		return clean(fmt.Sprintf("%s (%s)", g.Name, g.ID))
+	}
+	return clean(g.Name)
 }
 
 // Backend reads from the tenant, and runs c8y for each change
 type Backend interface {
-	Users(devices bool) ([]User, error)
-	Groups() ([]Group, error)
-	// UserGroups returns the ids of the groups of one user
-	UserGroups(userID string) ([]string, error)
-	// Run runs one c8y command. The error has the messages of c8y
-	Run(args []string) error
+	Rows(l list) ([]Row, error)
+	Groups(l list) ([]Group, error)
+	// GroupsOf returns the ids of the groups of one row
+	GroupsOf(l list, row string) ([]string, error)
+	// RowsIn returns the ids of the rows in one group
+	RowsIn(l list, group string) ([]string, error)
+	// Run runs one c8y command with stdin. The error has the messages of c8y
+	Run(args []string, stdin string) error
 }
 
 type tenantBackend struct {
@@ -61,79 +89,145 @@ func newTenantBackend(ext *extsdk.Context) (*tenantBackend, error) {
 	return &tenantBackend{ext: ext, client: client}, nil
 }
 
-func (b *tenantBackend) Users(devices bool) ([]User, error) {
+var allPages = pagination.NewPaginationOptions(2000)
+
+// collect reads all pages, and converts each item. An item is left out if keep is false
+func collect[T, R any](read func(ctx context.Context) *pagination.Iterator[T], convert func(T) (item R, keep bool)) ([]R, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
-	items, err := b.client.Users.ListAll(ctx, users.ListOptions{
-		OnlyDevices:       devices,
-		PaginationOptions: pagination.NewPaginationOptions(2000),
-	}).Collect()
+	items, err := read(ctx).Collect()
 	if err != nil {
 		return nil, extsdk.CheckError(err)
 	}
-	list := make([]User, 0, len(items))
+	result := make([]R, 0, len(items))
 	for _, item := range items {
-		if strings.HasPrefix(item.Username(), devicePrefix) != devices {
-			continue
+		if r, keep := convert(item); keep {
+			result = append(result, r)
 		}
-		list = append(list, User{
-			ID:       item.ID(),
-			UserName: clean(item.Username()),
-			Name:     clean(strings.TrimSpace(item.FirstName() + " " + item.LastName())),
-			Email:    clean(item.Email()),
-			Enabled:  item.Enabled(),
+	}
+	return result, nil
+}
+
+func (b *tenantBackend) Rows(l list) ([]Row, error) {
+	var rows []Row
+	var err error
+	if l == tenantsList {
+		rows, err = collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.Tenant] {
+			return b.client.Tenants.ListAll(ctx, tenants.ListOptions{PaginationOptions: allPages})
+		}, func(t jsonmodels.Tenant) (Row, bool) {
+			return Row{
+				ID:    t.ID(),
+				Title: clean(t.ID()),
+				Name:  clean(t.Company()),
+				Extra: clean(t.Domain()),
+				On:    t.Get("status").String() == "ACTIVE",
+			}, true
+		})
+	} else {
+		rows, err = collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.User] {
+			return b.client.Users.ListAll(ctx, users.ListOptions{OnlyDevices: l == devicesList, PaginationOptions: allPages})
+		}, func(u jsonmodels.User) (Row, bool) {
+			return Row{
+				ID:    u.ID(),
+				Title: clean(u.Username()),
+				Name:  clean(strings.TrimSpace(u.FirstName() + " " + u.LastName())),
+				Extra: clean(u.Email()),
+				On:    u.Enabled(),
+			}, strings.HasPrefix(u.Username(), devicePrefix) == (l == devicesList)
 		})
 	}
-	slices.SortFunc(list, func(a, b User) int {
-		return strings.Compare(strings.ToLower(a.UserName), strings.ToLower(b.UserName))
+	slices.SortFunc(rows, func(a, b Row) int {
+		return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
 	})
-	return list, nil
+	return rows, err
 }
 
-func (b *tenantBackend) Groups() ([]Group, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-	defer cancel()
-	items, err := b.client.UserGroups.ListAll(ctx, usergroups.ListOptions{
-		PaginationOptions: pagination.NewPaginationOptions(2000),
-	}).Collect()
-	if err != nil {
-		return nil, extsdk.CheckError(err)
+func (b *tenantBackend) Groups(l list) ([]Group, error) {
+	var groups []Group
+	var err error
+	if l == tenantsList {
+		groups, err = collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.Application] {
+			return b.client.Applications.ListAll(ctx, applications.ListOptions{PaginationOptions: allPages})
+		}, func(a jsonmodels.Application) (Group, bool) { return Group{ID: a.ID(), Name: a.Name()}, true })
+	} else {
+		groups, err = collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.UserGroup] {
+			return b.client.UserGroups.ListAll(ctx, usergroups.ListOptions{PaginationOptions: allPages})
+		}, func(g jsonmodels.UserGroup) (Group, bool) { return Group{ID: g.ID(), Name: g.Name()}, true })
 	}
-	list := make([]Group, 0, len(items))
-	for _, item := range items {
-		list = append(list, Group{ID: item.ID(), Name: item.Name()})
+	count := map[string]int{}
+	for _, g := range groups {
+		count[strings.ToLower(g.Name)]++
 	}
-	slices.SortFunc(list, func(a, b Group) int {
+	for i := range groups {
+		groups[i].SameName = count[strings.ToLower(groups[i].Name)] > 1
+	}
+	slices.SortFunc(groups, func(a, b Group) int {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
-	return list, nil
+	return groups, err
 }
 
-func (b *tenantBackend) UserGroups(userID string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-	defer cancel()
-	items, err := b.client.Users.ListAllGroupsWithUser(ctx, userID, users.ListGroupsWithUserOptions{
-		PaginationOptions: pagination.NewPaginationOptions(2000),
-	}).Collect()
-	if err != nil {
-		return nil, extsdk.CheckError(err)
+func (b *tenantBackend) GroupsOf(l list, row string) ([]string, error) {
+	if l == tenantsList {
+		return collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.ApplicationReference] {
+			return b.client.Tenants.ListAllApplicationReferences(ctx, row, tenants.ListApplicationReferencesOptions{PaginationOptions: allPages})
+		}, func(ref jsonmodels.ApplicationReference) (string, bool) {
+			// The own applications of a tenant are references too, but not subscriptions
+			app := ref.Application()
+			return app.ID(), app.OwnerTenantID() != row
+		})
 	}
-	ids := make([]string, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ID())
+	return collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.UserGroup] {
+		return b.client.Users.ListAllGroupsWithUser(ctx, row, users.ListGroupsWithUserOptions{PaginationOptions: allPages})
+	}, func(g jsonmodels.UserGroup) (string, bool) { return g.ID(), true })
+}
+
+func (b *tenantBackend) RowsIn(l list, group string) ([]string, error) {
+	if l != tenantsList {
+		return collect(func(ctx context.Context) *pagination.Iterator[jsonmodels.User] {
+			return b.client.UserGroups.Users.ListAll(ctx, group, groupusers.ListOptions{PaginationOptions: allPages})
+		}, func(u jsonmodels.User) (string, bool) { return u.ID(), true })
+	}
+	// There is no request for the tenants of an application, so ask each tenant
+	rows, err := b.Rows(l)
+	if err != nil {
+		return nil, err
+	}
+	found := make([]bool, len(rows))
+	var tasks errgroup.Group
+	tasks.SetLimit(maxReads)
+	for i, row := range rows {
+		tasks.Go(func() error {
+			ids, err := b.GroupsOf(l, row.ID)
+			found[i] = slices.Contains(ids, group)
+			return err
+		})
+	}
+	if err := tasks.Wait(); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for i, row := range rows {
+		if found[i] {
+			ids = append(ids, row.ID)
+		}
 	}
 	return ids, nil
 }
 
 // Run does not use extsdk.Exec: a prompt of c8y opens the terminal by itself, which would
 // break the screen. So the command runs without a terminal, and c8y fails instead of asking
-func (b *tenantBackend) Run(args []string) error {
+func (b *tenantBackend) Run(args []string, stdin string) error {
 	if b.ext.Bin == "" {
 		return extsdk.ErrNoC8yBin
 	}
 	var stderr bytes.Buffer
 	cmd := exec.Command(b.ext.Bin, args...)
 	cmd.Env = b.ext.Environ()
+	if stdin != "" {
+		// not an empty reader: c8y reads a pipe without lines as "nothing to do"
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	cmd.Stderr = &stderr
 	detachTerminal(cmd)
 	if err := cmd.Run(); err != nil {

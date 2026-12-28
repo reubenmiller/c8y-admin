@@ -192,8 +192,10 @@ func TestE2EChangeGroups(t *testing.T) {
 	term.wait("maintenance", "remove 2", "add 2")
 	term.snap("3-groups")
 	term.send("\r")
-	term.wait("Run 2 commands?", "addUserToGroup --group maintenance --user "+marked[0]+","+marked[1])
+	term.wait("Make these 2 changes?", "Add 2 users to maintenance", marked[0]+", "+marked[1])
 	term.snap("4-confirm")
+	term.send("c")
+	term.wait("c8y userreferences addUserToGroup --group maintenance")
 	if slices.Contains(groupsOf(t, marked[0]), groupID(t, "maintenance")) {
 		t.Fatal("changed before the confirmation")
 	}
@@ -238,14 +240,14 @@ func TestE2EDisableAndEnable(t *testing.T) {
 	term.send("a")
 	term.wait("10 marked")
 	term.send("d")
-	term.wait("Run 1 command?", "--enabled=false")
+	term.wait("Make this change?", "Disable")
 	term.send("\x1b")
 	term.wait("10 marked", "10 of ")
 	if !enabled(t, "alex.archer") {
 		t.Fatal("escape changed the user")
 	}
 	term.send("d")
-	term.wait("Run 1 command?")
+	term.wait("Make this change?")
 	term.send("y")
 	t.Logf("disable up to 10 users with reload: %v", term.wait("done: disable"))
 	if enabled(t, "alex.archer") || !enabled(t, "bo.hunter") {
@@ -256,7 +258,7 @@ func TestE2EDisableAndEnable(t *testing.T) {
 	term.send("/alex.archer\r")
 	term.wait("Users  1 of ")
 	term.send("e")
-	term.wait("--id alex.archer --enabled=true")
+	term.wait("Enable 1 user", "alex.archer")
 	term.send("y")
 	term.wait("done: enable (1 user)")
 	if !enabled(t, "alex.archer") {
@@ -295,15 +297,74 @@ func TestE2EDeviceUsers(t *testing.T) {
 	parallel(t)
 	term := openAdmin(t, "", "admin")
 	term.wait("alex.archer")
-	term.send("u")
+	term.send("2")
 	term.wait("Device users  12 of 12", "device_pump-001")
 	term.send("d")
-	term.wait("--id device_pump-001 --enabled=false")
+	term.wait("Disable 1 user")
 	term.send("y")
 	term.wait("done: disable (1 user)")
 	if enabled(t, "device_pump-001") {
 		t.Error("the device user is still enabled")
 	}
+	term.send("q")
+	term.waitExit()
+}
+
+func TestE2EOneGroup(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin")
+	term.wait("alex.archer")
+	term.send("f")
+	term.wait("Show only the users in one group", "Shift leads")
+	term.send("shift\r")
+	t.Logf("users in one group: %v", term.wait("Users  18 of ", "in: Shift leads"))
+	term.waitGone("...")
+	term.snap("8-one-group")
+	term.esc()
+	term.waitGone("in: Shift leads")
+	term.send("q")
+	term.waitExit()
+}
+
+func applicationsOf(t *testing.T, tenant string) []string {
+	t.Helper()
+	return strings.Split(strings.TrimSpace(c8y(t, "tenants", "applications", "list", "--tenant", tenant, "--pageSize", "100", "--select", "application.name", "-o", "csv")), "\n")
+}
+
+func TestE2ETenants(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin")
+	term.wait("alex.archer")
+	term.send("3")
+	t.Logf("tenants: %v", term.wait("Tenants  25 of 25", "Acme Works"))
+	term.waitGone("...")
+	term.snap("9-tenants")
+	term.send("/fjord\r")
+	term.wait("Tenants  2 of 25")
+	term.send("ag")
+	term.wait("Applications for t20006, t20018", "cockpit")
+	term.send("report-agent ")
+	term.wait("add 2")
+	term.send("\x15cockpit ")
+	term.wait("remove 2")
+	term.send("\r")
+	term.wait("Subscribe 2 tenants to report-agent")
+	term.send("c")
+	term.wait("printf '%s\\n' t20006 t20018 | c8y tenants applications enable --tenant - --application report-agent")
+	term.snap("10-confirm-tenants")
+	term.send("y")
+	t.Logf("two commands for two tenants with reload: %v", term.wait("done: subscribe report-agent (2 tenants), unsubscribe cockpit (2 tenants)"))
+	for _, tenant := range []string{"t20006", "t20018"} {
+		if apps := applicationsOf(t, tenant); !slices.Contains(apps, "report-agent") || slices.Contains(apps, "cockpit") {
+			t.Errorf("applications of %s: %v", tenant, apps)
+		}
+	}
+	if apps := applicationsOf(t, "t20001"); !slices.Contains(apps, "cockpit") {
+		t.Errorf("another tenant changed: %v", apps)
+	}
+	term.esc()
+	term.send("foee\r")
+	t.Logf("tenants with one application: %v", term.wait("Tenants  4 of 25", "in: oee"))
 	term.send("q")
 	term.waitExit()
 }
@@ -323,7 +384,7 @@ func TestE2EReadOnlyModeAndDryRun(t *testing.T) {
 	term.send("/bo.hunter\r")
 	term.wait("1 of ")
 	term.send("d")
-	term.wait("Run 1 command?")
+	term.wait("Make this change?")
 	term.send("y")
 	term.wait("dry run, nothing was changed")
 	if !enabled(t, "bo.hunter") {

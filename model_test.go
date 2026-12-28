@@ -13,30 +13,57 @@ import (
 
 // fakeBackend is a tenant in memory, which understands the commands of plan.go
 type fakeBackend struct {
-	users   []User
+	tenants []Row
+	users   []Row
 	groups  []Group
 	member  map[string][]string
 	broken  map[string]bool // users which can't be changed
 	ran     []string
 	reads   int
 	readErr error
+	onlyErr error
+	apps    []Group
 }
 
-func (b *fakeBackend) Users(devices bool) ([]User, error) {
+func (b *fakeBackend) Rows(l list) ([]Row, error) {
+	devices := l == devicesList
 	if b.readErr != nil {
 		return nil, b.readErr
 	}
-	return slices.DeleteFunc(slices.Clone(b.users), func(u User) bool {
-		return strings.HasPrefix(u.UserName, devicePrefix) != devices
+	if l == tenantsList {
+		return b.tenants, nil
+	}
+	return slices.DeleteFunc(slices.Clone(b.users), func(u Row) bool {
+		return strings.HasPrefix(u.Title, devicePrefix) != devices
 	}), nil
 }
-func (b *fakeBackend) Groups() ([]Group, error) { return b.groups, nil }
-func (b *fakeBackend) UserGroups(id string) ([]string, error) {
+func (b *fakeBackend) Groups(l list) ([]Group, error) {
+	if l == tenantsList {
+		return b.apps, nil
+	}
+	return b.groups, nil
+}
+func (b *fakeBackend) RowsIn(_ list, group string) ([]string, error) {
+	if b.onlyErr != nil {
+		return nil, b.onlyErr
+	}
+	var ids []string
+	for id, groups := range b.member {
+		if slices.Contains(groups, group) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+func (b *fakeBackend) GroupsOf(_ list, id string) ([]string, error) {
 	b.reads++
 	return slices.Clone(b.member[id]), nil
 }
-func (b *fakeBackend) Run(args []string) error {
+func (b *fakeBackend) Run(args []string, stdin string) error {
 	b.ran = append(b.ran, strings.Join(args, " "))
+	if stdin != "" {
+		b.ran[len(b.ran)-1] += " < " + strings.Join(strings.Fields(stdin), " ")
+	}
 	flag := func(name string) string {
 		if i := slices.Index(args, name); i >= 0 {
 			return args[i+1]
@@ -44,22 +71,26 @@ func (b *fakeBackend) Run(args []string) error {
 		return ""
 	}
 	var failed []string
-	for _, id := range strings.Split(flag("--id")+flag("--user"), ",") {
+	ids := strings.Split(flag("--id")+flag("--user")+flag("--tenant"), ",")
+	if ids[0] == "-" {
+		ids = strings.Fields(stdin)
+	}
+	for _, id := range ids {
 		if b.broken[id] {
 			failed = append(failed, id+" is broken")
 			continue
 		}
 		for i := range b.users {
 			if b.users[i].ID == id && args[1] == "update" {
-				b.users[i].Enabled = slices.Contains(args, "--enabled=true")
+				b.users[i].On = slices.Contains(args, "--enabled=true")
 			}
 		}
-		for _, g := range b.groups {
-			if g.Name != flag("--group") {
+		for _, g := range slices.Concat(b.groups, b.apps) {
+			if ref := flag("--group") + flag("--application"); g.Name != ref && g.ID != ref {
 				continue
 			}
 			b.member[id] = slices.DeleteFunc(b.member[id], func(s string) bool { return s == g.ID })
-			if args[1] == "addUserToGroup" {
+			if args[1] == "addUserToGroup" || args[2] == "enable" {
 				b.member[id] = append(b.member[id], g.ID)
 			}
 		}
@@ -72,10 +103,17 @@ func (b *fakeBackend) Run(args []string) error {
 
 func newFake() *fakeBackend {
 	b := &fakeBackend{
-		groups: []Group{{"1", "admins"}, {"2", "operators"}, {"3", "readers"}},
-		member: map[string][]string{"adoe": {"3"}, "bkim": {}, "clee": {"2", "3"}},
+		groups: []Group{{ID: "1", Name: "admins"}, {ID: "2", Name: "operators"}, {ID: "3", Name: "readers"}},
+		apps:   []Group{{ID: "10", Name: "cockpit"}, {ID: "11", Name: "oee", SameName: true}, {ID: "12", Name: "oee", SameName: true}},
+		tenants: []Row{
+			{"t100", "t100", "Acme", "acme.example.com", true},
+			{"t200", "t200", "Beta Works", "beta.example.com", false},
+			{"t300", "t300", "Core", "core.example.com", true},
+		},
+		member: map[string][]string{"adoe": {"3"}, "bkim": {}, "clee": {"2", "3"},
+			"t100": {"10"}, "t200": {}, "t300": {"10", "99"}},
 		broken: map[string]bool{},
-		users: []User{
+		users: []Row{
 			{"adoe", "adoe", "Alex Doe", "adoe@example.com", true},
 			{"bkim", "bkim", "Bo Kim", "bkim@example.com", true},
 			{"clee", "clee", "Casey Lee", "clee@example.com", false},
@@ -170,7 +208,7 @@ func TestListShowsUsersWithGroupsAndState(t *testing.T) {
 	if strings.Contains(screenText(m), "device_1") {
 		t.Error("device users must not be in the list of users")
 	}
-	press(m, "u")
+	press(m, "2")
 	wantText(t, m, "Device users  1 of 1", "device_1")
 }
 
@@ -203,7 +241,13 @@ func TestDisableAsksFirstAndOnlySendsNeededUsers(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
 	press(m, "a d")
-	wantText(t, m, "Run 1 command?", "disable: 2 users", "c8y users update --id adoe,bkim --enabled=false --force", "Careful: adoe is the user of this session")
+	wantText(t, m, "Make this change?", "Disable 2 users", "adoe, bkim", "Careful: adoe is the user of this session")
+	if strings.Contains(screenText(m), "c8y users") {
+		t.Error("the commands are shown without asking")
+	}
+	press(m, "c")
+	wantText(t, m, "c8y users update --id adoe,bkim --enabled=false --force")
+	press(m, "c")
 	wantRan(t, b)
 	press(m, "enter space")
 	wantRan(t, b)
@@ -243,13 +287,14 @@ func TestGroups(t *testing.T) {
 	press(m, "down space space")
 	wantText(t, m, "[ ] readers    remove 2")
 	press(m, "enter")
-	wantText(t, m, "Run 2 commands?", "add to operators: 2 users", "remove from readers: 2 users")
+	wantText(t, m, "Make these 2 changes?", "Add 2 users to operators", "Remove 2 users from readers")
 	press(m, "y")
 	wantRan(t, b,
 		"userreferences addUserToGroup --group operators --user adoe,bkim --force",
 		"userreferences deleteUserFromGroup --group readers --user adoe,clee --force")
 	wantText(t, m, "done: add to operators (2 users), remove from readers (2 users)")
-	for id, groups := range b.member {
+	for _, id := range []string{"adoe", "bkim", "clee"} {
+		groups := b.member[id]
 		if !slices.Equal(groups, []string{"2"}) {
 			t.Errorf("groups of %s: %v", id, groups)
 		}
@@ -361,6 +406,16 @@ func TestDryRun(t *testing.T) {
 	wantText(t, m, "dry run, nothing was changed")
 }
 
+func TestCommandsWhichWereRun(t *testing.T) {
+	m := start(newFake(), "dev")
+	press(m, "c")
+	wantText(t, m, "no command was run yet")
+	press(m, "d y c")
+	wantText(t, m, "Commands which were run", "c8y users update --id adoe --enabled=false --force")
+	press(m, "esc")
+	wantText(t, m, "Users  3 of 3")
+}
+
 func TestStopRunsNoFurtherCommand(t *testing.T) {
 	b := newFake()
 	m := start(b, "dev")
@@ -369,7 +424,7 @@ func TestStopRunsNoFurtherCommand(t *testing.T) {
 	m.Update(keyMsg("esc")) // while the first command runs
 	drain(m, cmd)
 	wantRan(t, b, "userreferences addUserToGroup --group admins --user adoe --force")
-	wantText(t, m, "stopped: 1 command not run", "not done: add to operators")
+	wantText(t, m, "stopped: 1 change not started", "not done: add to operators")
 }
 
 func TestOnlyVisibleRowsAreRead(t *testing.T) {
@@ -377,10 +432,10 @@ func TestOnlyVisibleRowsAreRead(t *testing.T) {
 	b.users = nil
 	for i := range 1000 {
 		name := fmt.Sprintf("user%04d", i)
-		b.users = append(b.users, User{ID: name, UserName: name, Enabled: true})
+		b.users = append(b.users, Row{ID: name, Title: name, On: true})
 	}
 	m := start(b, "dev")
-	if limit := 2 * m.rows(); b.reads != limit {
+	if limit := 2 * m.pageRows(); b.reads != limit {
 		t.Errorf("%d reads, want %d", b.reads, limit)
 	}
 	press(m, "end")
@@ -393,13 +448,13 @@ func TestEveryScreenFitsTheTerminal(t *testing.T) {
 	b := newFake()
 	for i := range 60 {
 		name := fmt.Sprintf("a-long-user-name-%d@example.com", i)
-		b.users = append(b.users, User{ID: name, UserName: name, Name: "Ünï 漢字 Name", Enabled: true})
+		b.users = append(b.users, Row{ID: name, Title: name, Name: "Ünï 漢字 Name", On: true})
 		b.groups = append(b.groups, Group{ID: fmt.Sprint(100 + i), Name: fmt.Sprintf("group %d", i)})
 	}
 	for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 5}, {200, 50}} {
 		m := start(b, "dev")
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, keys := range []string{"a", "end", "g", "up space down down", "enter", "down down down", "esc esc", "d"} {
+		for _, keys := range []string{"f", "esc", "a", "end", "g", "up space down down", "enter", "down down down", "c", "y", "esc", "a", "d", "c", "esc", "c"} {
 			press(m, keys)
 			lines := strings.Split(screenText(m), "\n")
 			if len(lines) > max(size[1], frameLines+1) {
@@ -414,14 +469,72 @@ func TestEveryScreenFitsTheTerminal(t *testing.T) {
 	}
 }
 
+func TestOnlyOneGroup(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	press(m, "f")
+	wantText(t, m, "Show only the users in one group", "operators")
+	press(m, "r e a d enter")
+	wantText(t, m, "Users  2 of 3", "in: readers", "adoe", "clee")
+	press(m, "/ c l e e enter")
+	wantText(t, m, "1 of 3")
+	press(m, "esc") // the text first, then the group
+	wantText(t, m, "2 of 3", "in: readers")
+	// a user who leaves the group is not shown any more
+	press(m, "home g r e a d space enter y")
+	wantRan(t, b, "userreferences deleteUserFromGroup --group readers --user adoe --force")
+	wantText(t, m, "Users  1 of 3", "done:")
+	press(m, "esc")
+	wantText(t, m, "Users  3 of 3")
+	if strings.Contains(screenText(m), "in: readers") {
+		t.Error("the group filter is still shown")
+	}
+	b.onlyErr = errors.New("no access")
+	press(m, "f enter")
+	wantText(t, m, "could not load the users of admins: no access", "3 of 3")
+}
+
+func TestTenants(t *testing.T) {
+	b := newFake()
+	m := start(b, "dev")
+	m.session.Tenant = "t100"
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 24})
+	press(m, "space 3")
+	wantText(t, m, "Tenants  3 of 3", "TENANT", "APPLICATIONS", "Beta Works", "inactive", "cockpit, +1 other")
+	if len(m.marked) != 0 {
+		t.Error("the marks of the users are kept")
+	}
+	press(m, "d")
+	wantText(t, m, "only users can be")
+	press(m, "a g")
+	wantText(t, m, "Applications for t100, t200, t300", "[-] cockpit   2 of 3")
+	press(m, "space down space enter") // the first of two applications with the same name
+	wantText(t, m, "Subscribe 1 tenant to cockpit", "Subscribe 3 tenants to oee (11)")
+	press(m, "c")
+	wantText(t, m, "--tenant t200 --application cockpit", `printf '%s\n' t100 t200 t300 | c8y tenants applications enable --tenant - --application 11 --force`)
+	press(m, "y")
+	wantRan(t, b, "tenants applications enable --tenant t200 --application cockpit --force",
+		"tenants applications enable --tenant - --application 11 --force < t100 t200 t300")
+	wantText(t, m, "done: subscribe cockpit (1 tenant), subscribe oee (11) (3 tenants)")
+	b.ran = nil
+	press(m, "g space enter")
+	wantText(t, m, "Careful: t100 is the tenant of this session")
+	press(m, "y")
+	wantRan(t, b, "tenants applications disable --tenant t100 --application cockpit --force")
+	press(m, "f enter")
+	wantText(t, m, "Tenants  2 of 3", "in: cockpit")
+	press(m, "1")
+	wantText(t, m, "Users  3 of 3", "readers")
+}
+
 func TestCommandText(t *testing.T) {
 	for _, tc := range []struct {
 		cmd  Command
 		want string
 	}{
-		{Command{Kind: enableUser, Users: []User{{ID: "a b,c"}, {ID: "it's"}}},
+		{Command{Kind: enableUser, Rows: []Row{{ID: "a b,c"}, {ID: "it's"}}},
 			`c8y users update --id '"a b,c",it'\''s' --enabled=true --force`},
-		{Command{Kind: addToGroup, Group: Group{"12", "Shift leads"}, Users: []User{{ID: "x@example.com"}}},
+		{Command{Kind: addToGroup, Group: Group{ID: "12", Name: "Shift leads"}, Rows: []Row{{ID: "x@example.com"}}},
 			"c8y userreferences addUserToGroup --group 'Shift leads' --user x@example.com --force"},
 	} {
 		if got := tc.cmd.String(); got != tc.want {
@@ -438,6 +551,17 @@ func TestCommandText(t *testing.T) {
 
 func TestTextOfTheTenantCanNotControlTheTerminal(t *testing.T) {
 	if got := clean("a\x1b[2Jb\x07\r\nc\u202e"); got != "abc" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestWrap(t *testing.T) {
+	got := wrap("c8y users update --id adoe,bkim --force", 25)
+	if want := []string{"c8y users update --id", "adoe,bkim --force"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	got = wrap("--id aaaaaaaaaaaaaaaaaaaaaaaaa,b", 10)
+	if want := []string{"--id", "aaaaaaaaaa", "aaaaaaaaaa", "aaaaa,b"}; !slices.Equal(got, want) {
 		t.Errorf("%q", got)
 	}
 }

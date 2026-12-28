@@ -46,7 +46,7 @@ echo "Building (the first time takes a minute or two)"
 mkdir -p "$WORK/bin" "$WORK/ext/bin" "$WORK/home"
 BUILDS=()
 (cd "$ROOT" && go build -o "$WORK/bin/" ./cmd/c8y github.com/reubenmiller/go-c8y/v2/cmd/c8y-fakeserver) & BUILDS+=($!)
-(cd "$HERE" && go build -o "$WORK/ext/bin/c8y-admin" . && go build -o "$WORK/bin/" ./demo/slowproxy) & BUILDS+=($!)
+(cd "$HERE" && go build -o "$WORK/ext/bin/c8y-admin" . && go build -o "$WORK/bin/" ./demo/proxy) & BUILDS+=($!)
 for pid in "${BUILDS[@]}"; do wait "$pid"; done
 cp "$HERE/extension.yaml" "$WORK/ext/"
 
@@ -65,7 +65,7 @@ wait_for() {
 
 "$WORK/bin/c8y-fakeserver" --addr 127.0.0.1:0 >"$WORK/server.log" 2>&1 </dev/null & PIDS+=($!)
 DIRECT="$(wait_for C8Y_HOST "$WORK/server.log")"
-"$WORK/bin/slowproxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
+"$WORK/bin/proxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
 SLOW="$(wait_for PROXY "$WORK/proxy.log")"
 
 export HOME="$WORK/home" C8Y_SESSION_HOME="$WORK/home/sessions" PATH="$WORK/bin:$PATH"
@@ -74,7 +74,7 @@ export C8Y_SETTINGS_EXTENSIONS_SYSTEMDIRS="$WORK/home/extensions-system"
 export C8Y_TENANT=t12345 C8Y_USER=admin C8Y_USERNAME=admin C8Y_PASSWORD=admin-pass
 mkdir -p "$C8Y_SESSION_HOME" "$C8Y_SETTINGS_EXTENSIONS_DATADIR" "$C8Y_SETTINGS_EXTENSIONS_SYSTEMDIRS"
 
-echo "Creating $USERS users"
+echo "Creating $USERS users and 24 tenants"
 awk -v n="$USERS" 'BEGIN {
     split("Alex Bo Casey Dana Eli Finn Gray Harper Indy Jules Kai Lee Max Noa Ona Pat Quinn Robin Sam Toni", first, " ")
     split("Archer Baker Carter Dyer Ellis Fisher Gardner Hunter Ives Jensen Kim Lopez Mason Novak Olsen Porter Reyes Silva Tanaka Weaver", last, " ")
@@ -87,7 +87,17 @@ awk -v n="$USERS" 'BEGIN {
     }
     for (i = 1; i <= 12; i++) printf "device_pump-%03d,,,,true\n", i
 }' >"$WORK/users.csv"
-{
+awk 'BEGIN {
+    split("Acme Beta Core Delta Elm Fjord Glen Harbor Iris Juno Kite Lumen", first, " ")
+    print "id,domain,company,status,adminName,adminEmail"
+    for (i = 0; i < 24; i++) {
+        c = first[i % 12 + 1]
+        print "t" 20001 + i "," tolower(c) i ".example.com," c (i < 12 ? " Works" : " Energy") "," (i % 9 == 4 ? "SUSPENDED" : "ACTIVE") ",admin,admin@example.com"
+    }
+}' >"$WORK/tenants.csv"
+# In the background, as bash ignores errors in a block with "||"
+(
+    trap - EXIT INT TERM
     export C8Y_HOST="$DIRECT" C8Y_MODE=dev
     printf 'business\noperators\nreaders\nShift leads\nmaintenance\n' |
         c8y usergroups create --force
@@ -103,8 +113,22 @@ awk -v n="$USERS" 'BEGIN {
     members business 5 2
     members "Shift leads" 11 3
     echo admin | c8y userreferences addUserToGroup --group admins --force
+    c8y util repeatcsv "$WORK/tenants.csv" | c8y tenants create --template "input.value" --force --workers 10
     c8y extensions install "$WORK/ext"
-} >"$WORK/setup.log" 2>&1 || { cat "$WORK/setup.log" >&2; exit 1; }
+
+    # The proxy stores the applications of the tenants
+    export C8Y_HOST="$SLOW"
+    # subscribe <application> <every nth tenant> <start>
+    subscribe() {
+        awk -F, -v n="$2" -v s="$3" 'NR > 1 && (NR - 2) % n == s { print $1 }' "$WORK/tenants.csv" |
+            c8y tenants applications enable --tenant - --application "$1" --force --workers 24
+    }
+    subscribe cockpit 1 0
+    subscribe devicemanagement 2 0
+    subscribe smartrule 3 1
+    subscribe oee 7 2
+) >"$WORK/setup.log" 2>&1 </dev/null &
+wait $! || { grep ERROR "$WORK/setup.log" >&2 || tail "$WORK/setup.log" >&2; exit 1; }
 
 export C8Y_HOST="$SLOW" C8Y_MODE="$MODE"
 if [ -n "${DEMO_CHECK:-}" ]; then

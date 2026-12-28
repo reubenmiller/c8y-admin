@@ -15,9 +15,11 @@ type screen int
 const (
 	listScreen screen = iota
 	groupScreen
+	pickScreen
 	confirmScreen
 	runScreen
 	resultScreen
+	historyScreen
 )
 
 // Session is shown at the top, and decides which changes are possible
@@ -32,10 +34,16 @@ func (s Session) canUpdate() bool { return s.Mode == "dev" || s.Mode == "qual" |
 func (s Session) canDelete() bool { return s.Mode == "dev" || s.Mode == "ci" }
 
 type (
-	usersMsg struct {
-		gen   int
-		users []User
-		err   error
+	rowsMsg struct {
+		gen  int
+		rows []Row
+		err  error
+	}
+	// onlyMsg has the rows in the group of the filter
+	onlyMsg struct {
+		gen int
+		ids []string
+		err error
 	}
 	groupsMsg struct {
 		gen    int
@@ -44,7 +52,7 @@ type (
 	}
 	memberMsg struct {
 		gen    int
-		user   string
+		row    string
 		groups []string
 		err    error
 	}
@@ -67,8 +75,8 @@ type model struct {
 	// loaded data. gen increases with each reload, so late answers are ignored
 	gen       int
 	loading   bool
-	devices   bool
-	users     []User
+	list      list
+	all       []Row
 	groups    []Group
 	member    map[string][]string
 	memberErr map[string]error
@@ -77,7 +85,9 @@ type model struct {
 	// list
 	filter  string
 	typing  bool
-	shown   []User
+	only    *Group          // show only the rows in this group
+	onlyIDs map[string]bool // nil while loading
+	shown   []Row
 	cursor  int
 	offset  int
 	marked  map[string]bool
@@ -85,7 +95,7 @@ type model struct {
 	isError bool
 
 	// groups
-	targets     []User
+	targets     []Row
 	waiting     bool // for the groups of the targets
 	groupFilter string
 	groupCursor int
@@ -102,6 +112,8 @@ type model struct {
 	errs     []error
 	failures []failure
 	history  []string
+	// showCommands adds the c8y commands to the dialogs, and prints them at the end
+	showCommands bool
 }
 
 func newModel(backend Backend, session Session) *model {
@@ -120,11 +132,49 @@ func (m *model) load() tea.Cmd {
 	m.loading = true
 	m.reading = map[string]bool{}
 	m.memberErr = map[string]error{}
-	gen, devices, backend := m.gen, m.devices, m.backend
+	gen, l, backend := m.gen, m.list, m.backend
 	return tea.Batch(
-		func() tea.Msg { users, err := backend.Users(devices); return usersMsg{gen, users, err} },
-		func() tea.Msg { groups, err := backend.Groups(); return groupsMsg{gen, groups, err} },
+		func() tea.Msg { rows, err := backend.Rows(l); return rowsMsg{gen, rows, err} },
+		func() tea.Msg { groups, err := backend.Groups(l); return groupsMsg{gen, groups, err} },
+		m.loadOnly(),
 	)
+}
+
+// loadOnly reads which rows are in the group of the filter
+func (m *model) loadOnly() tea.Cmd {
+	if m.only == nil {
+		return nil
+	}
+	gen, l, group, backend := m.gen, m.list, m.only.ID, m.backend
+	return func() tea.Msg { ids, err := backend.RowsIn(l, group); return onlyMsg{gen, ids, err} }
+}
+
+// show changes to another list
+func (m *model) show(l list) tea.Cmd {
+	if m.list == l {
+		return nil
+	}
+	m.list = l
+	m.all, m.groups, m.marked = nil, nil, map[string]bool{}
+	m.member = map[string][]string{}
+	m.only, m.onlyIDs = nil, nil
+	m.setFilter("")
+	return m.load()
+}
+
+// rowNoun and groupNoun are what the current list shows
+func (m *model) rowNoun() string {
+	if m.list == tenantsList {
+		return "tenant"
+	}
+	return "user"
+}
+
+func (m *model) groupNoun() string {
+	if m.list == tenantsList {
+		return "application"
+	}
+	return "group"
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -139,41 +189,55 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case m.screen == listScreen && m.typing:
 			m.setFilter(m.filter + clean(msg.Content))
-		case m.screen == groupScreen:
+		case m.screen == groupScreen || m.screen == pickScreen:
 			m.groupFilter += clean(msg.Content)
 			m.groupCursor = 0
 		}
-	case usersMsg:
+	case rowsMsg:
 		if msg.gen != m.gen {
 			return m, nil
 		}
 		m.loading = false
 		if msg.err != nil {
-			m.fail("could not load the users: " + msg.err.Error())
+			m.fail(fmt.Sprintf("could not load the %ss: %s", m.rowNoun(), msg.err))
 			if m.checking {
 				m.finish(false)
 			}
 			break
 		}
-		m.setUsers(msg.users)
+		m.setRows(msg.rows)
 	case groupsMsg:
 		if msg.gen != m.gen {
 			return m, nil
 		}
 		if msg.err != nil {
-			m.fail("could not load the groups: " + msg.err.Error())
+			m.fail(fmt.Sprintf("could not load the %ss: %s", m.groupNoun(), msg.err))
 			break
 		}
 		m.groups = msg.groups
+	case onlyMsg:
+		if msg.gen != m.gen || m.only == nil {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.fail(fmt.Sprintf("could not load the %ss of %s: %s", m.rowNoun(), m.only.Name, msg.err))
+			m.only = nil
+		} else {
+			m.onlyIDs = map[string]bool{}
+			for _, id := range msg.ids {
+				m.onlyIDs[id] = true
+			}
+		}
+		m.applyFilter()
 	case memberMsg:
 		if msg.gen != m.gen {
 			return m, nil
 		}
-		delete(m.reading, msg.user)
+		delete(m.reading, msg.row)
 		if msg.err != nil {
-			m.memberErr[msg.user] = msg.err
+			m.memberErr[msg.row] = msg.err
 		} else {
-			m.member[msg.user] = msg.groups
+			m.member[msg.row] = msg.groups
 		}
 	case doneMsg:
 		cmd = m.commandDone(msg.err)
@@ -201,11 +265,13 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	switch m.screen {
 	case groupScreen:
 		m.groupKey(key, msg.Text)
+	case pickScreen:
+		return m.pickKey(key, msg.Text)
 	case confirmScreen:
 		return m.confirmKey(key)
-	case resultScreen:
+	case resultScreen, historyScreen:
 		switch key {
-		case "esc", "enter", "q", "space":
+		case "esc", "enter", "q", "space", "c":
 			m.screen = listScreen
 		case "up", "k":
 			m.scroll--
@@ -237,10 +303,10 @@ func (m *model) listKey(key, text string) tea.Cmd {
 		m.move(1)
 		return nil
 	case "pgup":
-		m.move(-m.rows())
+		m.move(-m.pageRows())
 		return nil
 	case "pgdown":
-		m.move(m.rows())
+		m.move(m.pageRows())
 		return nil
 	case "home":
 		m.move(-len(m.shown))
@@ -279,6 +345,9 @@ func (m *model) listKey(key, text string) tea.Cmd {
 	case "esc":
 		if m.filter != "" {
 			m.setFilter("")
+		} else if m.only != nil {
+			m.only, m.onlyIDs = nil, nil
+			m.applyFilter()
 		} else {
 			m.marked = map[string]bool{}
 		}
@@ -289,28 +358,44 @@ func (m *model) listKey(key, text string) tea.Cmd {
 		}
 	case "a":
 		m.markShown()
+	case "c":
+		if len(m.history) == 0 {
+			m.message = "no command was run yet"
+			return nil
+		}
+		m.screen, m.scroll = historyScreen, 0
 	case "r":
 		m.member = map[string][]string{}
 		return m.load()
-	case "u":
-		m.devices = !m.devices
-		m.users, m.marked = nil, map[string]bool{}
-		m.setFilter("")
-		m.move(-m.cursor)
-		return m.load()
+	case "1":
+		return m.show(usersList)
+	case "2":
+		return m.show(devicesList)
+	case "3":
+		return m.show(tenantsList)
+	case "f":
+		if len(m.groups) == 0 {
+			m.fail(fmt.Sprintf("the %ss are not loaded. Press r to reload", m.groupNoun()))
+			return nil
+		}
+		m.screen, m.groupFilter, m.groupCursor = pickScreen, "", 0
 	case "g", "e", "d":
+		if key != "g" && m.list == tenantsList {
+			m.fail("only users can be enabled and disabled here")
+			return nil
+		}
 		if m.loading {
 			m.fail("still loading")
 			return nil
 		}
 		m.targets = m.selection()
 		if len(m.targets) == 0 {
-			m.fail("no user is marked")
+			m.fail(fmt.Sprintf("no %s is marked", m.rowNoun()))
 			return nil
 		}
 		if key == "g" {
 			if len(m.groups) == 0 {
-				m.fail("the groups are not loaded. Press r to reload")
+				m.fail(fmt.Sprintf("the %ss are not loaded. Press r to reload", m.groupNoun()))
 				return nil
 			}
 			m.waiting = true
@@ -326,7 +411,7 @@ func (m *model) listKey(key, text string) tea.Cmd {
 		enabled := key == "e"
 		commands := planEnabled(m.targets, enabled, m.session.Workers)
 		if len(commands) == 0 {
-			m.message = fmt.Sprintf("%s already %s", plural(len(m.targets), "user"), stateName(enabled))
+			m.message = fmt.Sprintf("%s already %s", plural(len(m.targets), "user"), m.stateName(enabled))
 			return nil
 		}
 		m.confirm(commands)
@@ -349,9 +434,9 @@ func (m *model) modeName() string {
 
 // selection returns the marked users, also the ones hidden by the filter. Without a mark it
 // is the user at the cursor
-func (m *model) selection() []User {
-	var list []User
-	for _, u := range m.users {
+func (m *model) selection() []Row {
+	var list []Row
+	for _, u := range m.all {
 		if m.marked[u.ID] {
 			list = append(list, u)
 		}
@@ -385,10 +470,10 @@ func (m *model) markShown() {
 	}
 }
 
-func (m *model) setUsers(users []User) {
-	m.users = users
+func (m *model) setRows(rows []Row) {
+	m.all = rows
 	exists := map[string]bool{}
-	for _, u := range users {
+	for _, u := range rows {
 		exists[u.ID] = true
 	}
 	for id := range m.marked {
@@ -404,8 +489,8 @@ func (m *model) setFilter(filter string) {
 	m.applyFilter()
 }
 
-// applyFilter shows the users which have every word of the filter in their name, email or
-// state. The cursor stays on its user if possible
+// applyFilter shows the rows which are in the group of the filter, and have every word of it in
+// their name, email, domain or state. The cursor stays on its user if possible
 func (m *model) applyFilter() {
 	current := ""
 	if m.cursor < len(m.shown) {
@@ -414,8 +499,11 @@ func (m *model) applyFilter() {
 	words := strings.Fields(strings.ToLower(m.filter))
 	m.shown = nil
 	m.cursor = 0
-	for _, u := range m.users {
-		text := strings.ToLower(strings.Join([]string{u.UserName, u.Name, u.Email, stateName(u.Enabled)}, "\n"))
+	for _, u := range m.all {
+		if m.only != nil && !m.onlyIDs[u.ID] {
+			continue
+		}
+		text := strings.ToLower(strings.Join([]string{u.Title, u.Name, u.Extra, m.stateName(u.On)}, "\n"))
 		match := true
 		for _, word := range words {
 			match = match && strings.Contains(text, word)
@@ -435,7 +523,7 @@ func (m *model) move(by int) {
 }
 
 func (m *model) clampScroll() {
-	rows := m.rows()
+	rows := m.pageRows()
 	if m.cursor < m.offset {
 		m.offset = m.cursor
 	}
@@ -443,7 +531,7 @@ func (m *model) clampScroll() {
 		m.offset = m.cursor - rows + 1
 	}
 	m.offset = max(0, min(m.offset, len(m.shown)-rows))
-	m.scroll = max(0, min(m.scroll, len(m.textLines())-m.bodyHeight()))
+	m.scroll = max(0, min(m.scroll, len(m.textLines())-m.textHeight()))
 }
 
 // readMembers reads the groups of the users which are needed now: the ones to change or to
@@ -458,7 +546,7 @@ func (m *model) readMembers() tea.Cmd {
 	if m.checking {
 		m.checkIfComplete()
 	}
-	var wanted []User
+	var wanted []Row
 	switch {
 	case m.checking:
 		wanted = append(wanted, m.changedMembers()...)
@@ -466,7 +554,7 @@ func (m *model) readMembers() tea.Cmd {
 		wanted = append(wanted, m.targets...)
 	}
 	if !m.checking {
-		wanted = append(wanted, m.shown[m.offset:min(len(m.shown), m.offset+2*m.rows())]...)
+		wanted = append(wanted, m.shown[m.offset:min(len(m.shown), m.offset+2*m.pageRows())]...)
 	}
 	var cmds []tea.Cmd
 	for _, u := range wanted {
@@ -477,9 +565,9 @@ func (m *model) readMembers() tea.Cmd {
 			continue
 		}
 		m.reading[u.ID] = true
-		gen, backend := m.gen, m.backend
+		gen, l, backend := m.gen, m.list, m.backend
 		cmds = append(cmds, func() tea.Msg {
-			groups, err := backend.UserGroups(u.ID)
+			groups, err := backend.GroupsOf(l, u.ID)
 			return memberMsg{gen, u.ID, groups, err}
 		})
 	}
@@ -499,7 +587,7 @@ func (m *model) openGroups() {
 	for _, u := range m.targets {
 		if err := m.memberErr[u.ID]; err != nil {
 			m.waiting = false
-			m.fail(fmt.Sprintf("could not load the groups of %s: %s", u.UserName, err))
+			m.fail(fmt.Sprintf("could not load the %ss of %s: %s", m.groupNoun(), u.Title, err))
 			return
 		}
 		if !m.hasMember(u.ID) {
@@ -539,27 +627,51 @@ func (m *model) groupKey(key, text string) {
 	m.message, m.isError = "", false
 	groups := m.shownGroups()
 	switch key {
-	case "esc":
-		if m.groupFilter != "" {
-			m.groupFilter, m.groupCursor = "", 0
-			return
-		}
-		m.screen = listScreen
-	case "up":
-		m.groupCursor = max(0, m.groupCursor-1)
-	case "down":
-		m.groupCursor = max(0, min(len(groups)-1, m.groupCursor+1))
 	case "space":
 		if m.groupCursor < len(groups) {
 			m.toggleGroup(groups[m.groupCursor])
 		}
 	case "enter":
-		commands := planGroups(m.targets, m.groups, m.member, m.want)
+		commands := planGroups(m.list, m.targets, m.groups, m.member, m.want)
 		if len(commands) == 0 {
-			m.message = "nothing to change: space adds or removes a group"
+			m.message = fmt.Sprintf("nothing to change: space adds or removes the %s", m.groupNoun())
 			return
 		}
 		m.confirm(commands)
+	default:
+		m.findGroup(key, text)
+	}
+}
+
+// pickKey chooses the group for the filter of the list
+func (m *model) pickKey(key, text string) tea.Cmd {
+	m.message, m.isError = "", false
+	groups := m.shownGroups()
+	if key != "enter" && key != "space" {
+		m.findGroup(key, text)
+		return nil
+	}
+	if m.groupCursor >= len(groups) {
+		return nil
+	}
+	group := groups[m.groupCursor]
+	m.only, m.onlyIDs, m.screen = &group, nil, listScreen
+	m.applyFilter()
+	return m.loadOnly()
+}
+
+// findGroup has the keys to move and to filter in a list of groups
+func (m *model) findGroup(key, text string) {
+	switch key {
+	case "esc":
+		if m.groupFilter == "" {
+			m.screen = listScreen
+		}
+		m.groupFilter, m.groupCursor = "", 0
+	case "up":
+		m.groupCursor = max(0, m.groupCursor-1)
+	case "down":
+		m.groupCursor = max(0, min(len(m.shownGroups())-1, m.groupCursor+1))
 	case "backspace":
 		m.groupFilter, m.groupCursor = dropLast(m.groupFilter), 0
 	case "ctrl+u":
@@ -585,7 +697,7 @@ func (m *model) toggleGroup(g Group) {
 	case !changed || (want && in > 0):
 		if !m.session.canDelete() {
 			delete(m.want, g.ID)
-			m.fail(fmt.Sprintf("mode %s does not allow removing users from a group", m.modeName()))
+			m.fail(fmt.Sprintf("mode %s does not allow removing %ss", m.modeName(), m.groupNoun()))
 			return
 		}
 		m.want[g.ID] = false
@@ -611,6 +723,9 @@ func (m *model) confirmKey(key string) tea.Cmd {
 		m.scroll--
 	case "down", "j":
 		m.scroll++
+	case "c":
+		m.showCommands = !m.showCommands
+		m.scroll = 0
 	case "y":
 		m.screen = runScreen
 		m.step, m.stop, m.quit = 0, false, false
@@ -623,7 +738,7 @@ func (m *model) confirmKey(key string) tea.Cmd {
 func (m *model) runStep() tea.Cmd {
 	cmd, backend := m.commands[m.step], m.backend
 	m.history = append(m.history, cmd.String())
-	return func() tea.Msg { return doneMsg{backend.Run(cmd.Args())} }
+	return func() tea.Msg { return doneMsg{backend.Run(cmd.Args(), cmd.Stdin())} }
 }
 
 func (m *model) commandDone(err error) tea.Cmd {
@@ -643,12 +758,12 @@ func (m *model) commandDone(err error) tea.Cmd {
 	return m.load()
 }
 
-// changedMembers returns the users whose groups had to change
-func (m *model) changedMembers() []User {
-	var list []User
+// changedMembers returns the rows whose groups had to change
+func (m *model) changedMembers() []Row {
+	var list []Row
 	for _, cmd := range m.commands {
-		if cmd.Kind == addToGroup || cmd.Kind == removeFromGroup {
-			list = append(list, cmd.Users...)
+		if cmd.changesGroups() {
+			list = append(list, cmd.Rows...)
 		}
 	}
 	return list
@@ -670,46 +785,47 @@ func (m *model) finish(checked bool) {
 	m.failures = nil
 	var open []Command
 	if checked && !m.session.Dry {
-		open = unfinished(m.commands, m.users, m.member)
+		open = unfinished(m.commands, m.all, m.member)
 	}
 	for _, cmd := range open {
-		names := make([]string, 0, len(cmd.Users))
-		for _, u := range cmd.Users {
-			names = append(names, u.UserName)
+		names := make([]string, 0, len(cmd.Rows))
+		for _, u := range cmd.Rows {
+			names = append(names, u.Title)
 		}
 		m.failures = append(m.failures, failure{
-			title:   fmt.Sprintf("not done: %s for %s", cmd.Describe(), plural(len(names), "user")),
+			title:   fmt.Sprintf("not done: %s for %s", cmd.Describe(), plural(len(names), cmd.noun())),
 			details: []string{strings.Join(names, ", ")},
 		})
 	}
 	for _, u := range m.changedMembers() {
 		if err := m.memberErr[u.ID]; err != nil && checked {
 			m.failures = append(m.failures, failure{
-				title:   "could not check the groups of " + u.UserName,
+				title:   fmt.Sprintf("could not check the %ss of %s", m.groupNoun(), u.Title),
 				details: []string{clean(err.Error())},
 			})
 		}
 	}
 	for i, err := range m.errs {
 		if err != nil {
-			m.failures = append(m.failures, failure{
-				title:   "error of: " + shorten(m.commands[i].String(), 100),
-				details: strings.Split(err.Error(), "\n"),
-			})
+			details := strings.Split(err.Error(), "\n")
+			if m.showCommands {
+				details = append([]string{m.commands[i].String()}, details...)
+			}
+			m.failures = append(m.failures, failure{title: "error: " + m.commands[i].Sentence(), details: details})
 		}
 	}
 	if !checked {
 		m.failures = append(m.failures, failure{title: "the result was not checked", details: []string{m.message}})
 	}
 	if skipped := len(m.commands) - len(m.errs); skipped > 0 {
-		m.failures = append(m.failures, failure{title: fmt.Sprintf("stopped: %s not run", plural(skipped, "command"))})
+		m.failures = append(m.failures, failure{title: fmt.Sprintf("stopped: %s not started", plural(skipped, "change"))})
 	}
 
 	// Keep the marks of the users which are not done, to try again
 	if checked && !m.session.Dry {
 		m.marked = map[string]bool{}
 		for _, cmd := range open {
-			for _, u := range cmd.Users {
+			for _, u := range cmd.Rows {
 				m.marked[u.ID] = true
 			}
 		}
@@ -729,13 +845,18 @@ func (m *model) finish(checked bool) {
 func summary(commands []Command) string {
 	parts := make([]string, 0, len(commands))
 	for _, cmd := range commands {
-		parts = append(parts, fmt.Sprintf("%s (%s)", cmd.Describe(), plural(len(cmd.Users), "user")))
+		parts = append(parts, fmt.Sprintf("%s (%s)", cmd.Describe(), plural(len(cmd.Rows), cmd.noun())))
 	}
 	return strings.Join(parts, ", ")
 }
 
-func stateName(enabled bool) string {
-	if enabled {
+func (m *model) stateName(on bool) string {
+	switch {
+	case m.list == tenantsList && on:
+		return "active"
+	case m.list == tenantsList:
+		return "inactive"
+	case on:
 		return "enabled"
 	}
 	return "disabled"

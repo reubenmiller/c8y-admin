@@ -14,13 +14,15 @@ const (
 	disableUser
 	addToGroup
 	removeFromGroup
+	subscribeApp
+	unsubscribeApp
 )
 
-// Command is one c8y command, and the change it should make to each of its users
+// Command is one c8y command, and the change it should make to each of its rows
 type Command struct {
 	Kind  changeKind
 	Group Group
-	Users []User
+	Rows  []Row
 	// Workers is the number of users to change at the same time. 0 is the setting of c8y
 	Workers int
 }
@@ -32,11 +34,14 @@ const userWorkers = 5
 // Args returns the arguments for c8y. The user confirms the commands on the screen, so
 // --force turns off the second question
 func (c Command) Args() []string {
-	ids := make([]string, 0, len(c.Users))
-	for _, u := range c.Users {
+	ids := make([]string, 0, len(c.Rows))
+	for _, u := range c.Rows {
 		ids = append(ids, csvValue(u.ID))
 	}
 	list := strings.Join(ids, ",")
+	if len(ids) > 1 {
+		list = c.pipeOr(list)
+	}
 	switch c.Kind {
 	case enableUser, disableUser:
 		args := []string{"users", "update", "--id", list, fmt.Sprintf("--enabled=%v", c.Kind == enableUser)}
@@ -46,21 +51,72 @@ func (c Command) Args() []string {
 		return append(args, "--force")
 	case addToGroup:
 		return []string{"userreferences", "addUserToGroup", "--group", groupRef(c.Group), "--user", list, "--force"}
+	case subscribeApp:
+		return []string{"tenants", "applications", "enable", "--tenant", list, "--application", groupRef(c.Group), "--force"}
+	case unsubscribeApp:
+		return []string{"tenants", "applications", "disable", "--tenant", list, "--application", groupRef(c.Group), "--force"}
 	default:
 		return []string{"userreferences", "deleteUserFromGroup", "--group", groupRef(c.Group), "--user", list, "--force"}
 	}
 }
 
+// pipeOr returns "-" for the commands which take only one tenant, but read more from a pipe
+func (c Command) pipeOr(list string) string {
+	if c.Kind == subscribeApp || c.Kind == unsubscribeApp {
+		return "-"
+	}
+	return list
+}
+
+// Stdin is the input of the command: one tenant on each line
+func (c Command) Stdin() string {
+	if len(c.Rows) < 2 || c.pipeOr("") == "" {
+		return ""
+	}
+	var lines strings.Builder
+	for _, row := range c.Rows {
+		lines.WriteString(row.ID + "\n")
+	}
+	return lines.String()
+}
+
 // String returns the command as it can be pasted in a shell
 func (c Command) String() string {
-	words := []string{"c8y"}
+	var words []string
+	if input := c.Stdin(); input != "" {
+		words = append(words, "printf", `'%s\n'`)
+		for line := range strings.Lines(input) {
+			words = append(words, shellQuote(strings.TrimSuffix(line, "\n")))
+		}
+		words = append(words, "|")
+	}
+	words = append(words, "c8y")
 	for _, arg := range c.Args() {
 		words = append(words, shellQuote(arg))
 	}
 	return clean(strings.Join(words, " "))
 }
 
-// Describe says what the command does with one user, e.g. "add to readers"
+// Sentence says what the command does, e.g. "Add 2 users to readers"
+func (c Command) Sentence() string {
+	rows := plural(len(c.Rows), c.noun())
+	switch c.Kind {
+	case enableUser:
+		return "Enable " + rows
+	case disableUser:
+		return "Disable " + rows
+	case addToGroup:
+		return fmt.Sprintf("Add %s to %s", rows, c.Group.Label())
+	case subscribeApp:
+		return fmt.Sprintf("Subscribe %s to %s", rows, c.Group.Label())
+	case unsubscribeApp:
+		return fmt.Sprintf("Unsubscribe %s from %s", rows, c.Group.Label())
+	default:
+		return fmt.Sprintf("Remove %s from %s", rows, c.Group.Label())
+	}
+}
+
+// Describe says what the command does with one row, e.g. "add to readers"
 func (c Command) Describe() string {
 	switch c.Kind {
 	case enableUser:
@@ -68,55 +124,71 @@ func (c Command) Describe() string {
 	case disableUser:
 		return "disable"
 	case addToGroup:
-		return "add to " + clean(c.Group.Name)
+		return "add to " + c.Group.Label()
+	case subscribeApp:
+		return "subscribe " + c.Group.Label()
+	case unsubscribeApp:
+		return "unsubscribe " + c.Group.Label()
 	default:
-		return "remove from " + clean(c.Group.Name)
+		return "remove from " + c.Group.Label()
 	}
 }
 
-// needsDelete is true if the session mode must allow deleting
-func (c Command) needsDelete() bool { return c.Kind == removeFromGroup }
+// changesGroups is true if the command changes the groups of its rows, not their state
+func (c Command) changesGroups() bool { return c.Kind != enableUser && c.Kind != disableUser }
+
+// noun is what the rows of the command are
+func (c Command) noun() string {
+	if c.Kind == subscribeApp || c.Kind == unsubscribeApp {
+		return "tenant"
+	}
+	return "user"
+}
 
 // planEnabled returns the command which sets the state of the users which don't have it yet
-func planEnabled(users []User, enabled bool, workers int) []Command {
+func planEnabled(rows []Row, enabled bool, workers int) []Command {
 	cmd := Command{Kind: disableUser}
 	if enabled {
 		cmd.Kind = enableUser
 	}
-	for _, u := range users {
-		if u.Enabled != enabled {
-			cmd.Users = append(cmd.Users, u)
+	for _, u := range rows {
+		if u.On != enabled {
+			cmd.Rows = append(cmd.Rows, u)
 		}
 	}
-	if len(cmd.Users) == 0 {
+	if len(cmd.Rows) == 0 {
 		return nil
 	}
-	if len(cmd.Users) > 1 {
+	if len(cmd.Rows) > 1 {
 		cmd.Workers = workers
 	}
 	return []Command{cmd}
 }
 
 // planGroups returns the commands for the wanted groups. There is one command for each group,
-// as c8y v2.60.0 only uses the first of several groups. Users which are already in (or not in)
+// as c8y v2.60.0 only uses the first of several groups. Rows which are already in (or not in)
 // a group are left out. A group which is not in want is not changed
-func planGroups(users []User, groups []Group, member map[string][]string, want map[string]bool) []Command {
+func planGroups(l list, rows []Row, groups []Group, member map[string][]string, want map[string]bool) []Command {
+	addKind, removeKind := addToGroup, removeFromGroup
+	if l == tenantsList {
+		addKind, removeKind = subscribeApp, unsubscribeApp
+	}
 	var adds, removes []Command
 	for _, g := range groups {
 		in, ok := want[g.ID]
 		if !ok {
 			continue
 		}
-		cmd := Command{Kind: removeFromGroup, Group: g}
+		cmd := Command{Kind: removeKind, Group: g}
 		if in {
-			cmd.Kind = addToGroup
+			cmd.Kind = addKind
 		}
-		for _, u := range users {
+		for _, u := range rows {
 			if slices.Contains(member[u.ID], g.ID) != in {
-				cmd.Users = append(cmd.Users, u)
+				cmd.Rows = append(cmd.Rows, u)
 			}
 		}
-		if len(cmd.Users) == 0 {
+		if len(cmd.Rows) == 0 {
 			continue
 		}
 		if in {
@@ -130,33 +202,33 @@ func planGroups(users []User, groups []Group, member map[string][]string, want m
 }
 
 // unfinished returns the changes which are not visible in the reloaded users
-func unfinished(cmds []Command, users []User, member map[string][]string) []Command {
-	byID := map[string]User{}
-	for _, u := range users {
+func unfinished(cmds []Command, rows []Row, member map[string][]string) []Command {
+	byID := map[string]Row{}
+	for _, u := range rows {
 		byID[u.ID] = u
 	}
 	var open []Command
 	for _, cmd := range cmds {
 		rest := Command{Kind: cmd.Kind, Group: cmd.Group}
-		for _, u := range cmd.Users {
+		for _, u := range cmd.Rows {
 			now, exists := byID[u.ID]
 			groups, known := member[u.ID]
 			done := false
 			switch cmd.Kind {
 			case enableUser:
-				done = exists && now.Enabled
+				done = exists && now.On
 			case disableUser:
-				done = exists && !now.Enabled
-			case addToGroup:
+				done = exists && !now.On
+			case addToGroup, subscribeApp:
 				done = known && slices.Contains(groups, cmd.Group.ID)
-			case removeFromGroup:
+			case removeFromGroup, unsubscribeApp:
 				done = known && !slices.Contains(groups, cmd.Group.ID)
 			}
 			if !done {
-				rest.Users = append(rest.Users, u)
+				rest.Rows = append(rest.Rows, u)
 			}
 		}
-		if len(rest.Users) > 0 {
+		if len(rest.Rows) > 0 {
 			open = append(open, rest)
 		}
 	}
@@ -165,7 +237,7 @@ func unfinished(cmds []Command, users []User, member map[string][]string) []Comm
 
 // groupRef returns the name of the group if c8y reads it as a plain name, otherwise the id
 func groupRef(g Group) string {
-	plain := g.Name != "" && strings.Trim(g.Name, "0123456789") != ""
+	plain := !g.SameName && g.Name != "" && strings.Trim(g.Name, "0123456789") != ""
 	for _, r := range g.Name {
 		if !(r == ' ' || r == '-' || r == '_' || r == '.' ||
 			(r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {

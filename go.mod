@@ -12,6 +12,7 @@ require (
 	github.com/reubenmiller/go-c8y-cli/pkg/extsdk v0.0.2-0.20261228125459-30c8b24afead
 	github.com/reubenmiller/go-c8y/v2 v2.0.0-20261228124336-017fe800378e
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/sync v0.25.0
 )
 
 require (
@@ -43,7 +44,6 @@ require (
 	github.com/xo/terminfo v1.0.0 // indirect
 	github.com/zalando/go-keyring v0.2.8 // indirect
 	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	resty.dev/v3 v3.0.0-rc.4 // indirect
