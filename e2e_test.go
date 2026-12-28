@@ -495,6 +495,13 @@ func TestE2EDevices(t *testing.T) {
 	term.send("4")
 	term.wait("Device groups 5", "Berlin", "Turin")
 	term.snap("21-groups")
+	term.send("/tur")
+	term.wait("─ Turin")
+	term.waitGone("Berlin")
+	term.esc()
+	term.wait("Berlin", "Lyon")
+	term.send("\x1b[H") // home
+	term.wait("─ Berlin")
 	term.send("\r")
 	term.wait("group Berlin ✕", "Devices 50", "Pump 001")
 	term.send("/pump 001\r")

@@ -51,7 +51,7 @@ func main() {
 	mux.HandleFunc("GET /tenant/tenants/{tenant}/applications", subs.list)
 	mux.HandleFunc("POST /tenant/tenants/{tenant}/applications", subs.add)
 	mux.HandleFunc("DELETE /tenant/tenants/{tenant}/applications/{app}", subs.remove)
-	mux.Handle("GET /inventory/managedObjects", search(proxy))
+	mux.Handle("GET /inventory/managedObjects", strict(search(proxy)))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// c8y sends users as links, and the fake server only knows links with its own address
 		body, err := io.ReadAll(r.Body)

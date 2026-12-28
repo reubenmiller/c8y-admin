@@ -114,14 +114,14 @@ The colors follow a dark or light terminal. With less than 96 columns, the panel
 - A device group shows its own devices, not the ones of its subgroups.
 - The page of a device shows the operations of the last 30 days, at most 50.
 - Devices can't be created, deleted or moved between groups here.
-- The fake server can't search in several fields at once. The proxy of the demo does it, following the API documentation.
+- The fake server can't search in several fields at once, and accepts invalid queries. The proxy of the demo does the search and rejects invalid queries, following the API documentation.
 - The fake server does not store which tenant has which application. The proxy of the demo does it, so this part was tested against our own idea of the API, not against the one of Cumulocity.
 - It was not tried with a tenant, on Windows, or with more than a few hundred users and devices.
 
 ## Tests
 
 ```bash
-go test .
+go test ./...
 ```
 
 ```bash

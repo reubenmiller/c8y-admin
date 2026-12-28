@@ -63,17 +63,18 @@ func lacksText(t *testing.T, m *model, parts ...string) {
 	}
 }
 
-func TestQueryFilter(t *testing.T) {
+func TestQuery(t *testing.T) {
 	for _, tc := range []struct {
 		q    Query
 		want string
 	}{
-		{Query{List: devicesList}, ""},
-		{Query{List: deviceGroupsList, Text: "o'neil"}, "(name eq '*o''neil*' or type eq '*o''neil*')"},
+		{Query{List: devicesList}, "$orderby=name"},
+		{Query{List: deviceGroupsList}, "$filter=(has(c8y_IsDeviceGroup)) $orderby=name"},
+		{Query{List: deviceGroupsList, Text: "o'neil"}, "$filter=(has(c8y_IsDeviceGroup) and (name eq '*o''neil*' or type eq '*o''neil*')) $orderby=name"},
 		{Query{List: devicesList, Text: "12", In: "900"},
-			"bygroupid(900) and (name eq '*12*' or type eq '*12*' or c8y_Hardware.serialNumber eq '*12*' or _id eq '12')"},
+			"$filter=(bygroupid(900) and (name eq '*12*' or type eq '*12*' or c8y_Hardware.serialNumber eq '*12*' or _id eq '12')) $orderby=name"},
 	} {
-		if got := tc.q.filter(); got != tc.want {
+		if got := tc.q.String(); got != tc.want {
 			t.Errorf("got  %s\nwant %s", got, tc.want)
 		}
 	}

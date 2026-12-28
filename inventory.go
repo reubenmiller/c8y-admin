@@ -38,9 +38,12 @@ type Query struct {
 	Size int
 }
 
-// filter is the inventory query. Each word must match
-func (q Query) filter() string {
+// String is the inventory query. Each word must match
+func (q Query) String() string {
 	var parts []string
+	if q.List == deviceGroupsList {
+		parts = append(parts, "has("+devicegroups.FragmentIsDeviceGroup+")")
+	}
 	if q.In != "" {
 		parts = append(parts, "bygroupid("+q.In+")")
 	}
@@ -58,7 +61,10 @@ func (q Query) filter() string {
 		}
 		parts = append(parts, "("+strings.Join(fields, " or ")+")")
 	}
-	return strings.Join(parts, " and ")
+	if len(parts) == 0 {
+		return "$orderby=name"
+	}
+	return "$filter=(" + strings.Join(parts, " and ") + ") $orderby=name"
 }
 
 // Item is an alarm or an operation of a device
@@ -81,18 +87,12 @@ func (b *tenantBackend) Find(q Query) ([]Row, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
 	page := pagination.PaginationOptions{PageSize: q.Size, CurrentPage: q.Page}
-	filter := q.filter()
 	var items []jsonmodels.ManagedObject
 	var err error
 	if q.List == deviceGroupsList {
-		query := "$filter=(" + devicegroups.ScopeToGroups(filter) + ") $orderby=name"
-		items, err = b.client.DeviceGroups.List(ctx, devicegroups.ListOptions{Query: query, PaginationOptions: page}).Collect()
+		items, err = b.client.DeviceGroups.List(ctx, devicegroups.ListOptions{Query: q.String(), PaginationOptions: page}).Collect()
 	} else {
-		query := "$orderby=name"
-		if filter != "" {
-			query = "$filter=(" + filter + ") " + query
-		}
-		items, err = b.client.Devices.List(ctx, devices.ListOptions{Query: query, PaginationOptions: page}).Collect()
+		items, err = b.client.Devices.List(ctx, devices.ListOptions{Query: q.String(), PaginationOptions: page}).Collect()
 	}
 	if err != nil {
 		return nil, false, extsdk.CheckError(err)
