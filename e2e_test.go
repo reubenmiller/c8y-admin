@@ -631,6 +631,22 @@ sed 's/"interval": 30/"interval": 12345678901234567/; s/"Gateway 124"/"Gateway '
 	if doc := deviceDoc(t, id); !strings.Contains(doc, "Gateway 124") || strings.Contains(doc, "12345678901234567") {
 		t.Error(doc)
 	}
+	// with a filter, the editor only gets what is shown, and the rest of the fragment stays
+	term.send("\r4/interval\r")
+	term.wait("/ interval", "▾ demo_Settings: {1 of 4}", "interval: 30")
+	term.send("e")
+	term.wait("EDITOR IS OPEN")
+	term.send("Y\r")
+	term.wait("Change the JSON of Gateway 124?", `−   "interval": 30`, `+   "interval": 12345678901234567`)
+	term.snap("31-edit-shown")
+	term.send("y")
+	term.wait("✓ Changed the JSON", "interval: 12345678901234567")
+	doc = deviceDoc(t, id)
+	for _, want := range []string{"Gateway 124", "12345678901234567", `"tags"`, `"low"`, `"unit"`, "9.5"} {
+		if strings.Contains(doc, want) == (want == "9.5") { // the editor would have changed 8.25, but it is hidden
+			t.Errorf("%s: %s", want, doc)
+		}
+	}
 	term.send("q")
 	term.waitExit()
 	if left := leftFiles(t); len(left) > 0 {

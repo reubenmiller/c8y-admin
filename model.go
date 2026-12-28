@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -199,7 +200,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.detailRead(msg)
 	case draftMsg:
 		m.preparing = ""
-		if msg.err != nil {
+		if errors.Is(msg.err, errNothingShown) {
+			cmd = m.notify(noticeInfo, msg.err.Error())
+		} else if msg.err != nil {
 			cmd = m.notify(noticeError, "Could not read the JSON: "+msg.err.Error())
 		} else if !m.quitting {
 			cmd = m.openEditor(msg.draft)
@@ -538,7 +541,7 @@ func (m *model) listKey(key string) tea.Cmd {
 		return m.openPanel()
 	case "e", "d":
 		if key == "e" && (p.list.remote() || p.list == tenantsList) {
-			return m.startEdit(p.list, p.selection())
+			return m.startEdit(p.list, p.selection(), "")
 		}
 		return m.setEnabled(key == "e")
 	}

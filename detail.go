@@ -231,8 +231,12 @@ func (m *model) pageKey(key, text string) tea.Cmd {
 		m.goTo(jsonSection)
 	case "r":
 		m.outdated(o.key.list, o.key.id)
-	case "e":
-		return m.startEdit(o.key.list, []Row{o.row})
+	case "e", "E":
+		filter := ""
+		if v := m.openTree(); v != nil && key == "e" {
+			filter = v.state.filter
+		}
+		return m.startEdit(o.key.list, []Row{o.row}, filter)
 	case "s", "o":
 		if o.key.list != devicesList {
 			return m.notify(noticeInfo, "Operations are only for devices")

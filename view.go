@@ -677,7 +677,11 @@ func (m *model) keyLine(y int) string {
 		last = []string{"esc", "close"}
 		if m.popup == noPopup {
 			if m.session.canUpdate() {
-				keys = append(keys, "e", "edit")
+				if len(parseFilter(v.state.filter)) > 0 {
+					keys = append(keys, "e", "edit shown", "E", "edit all")
+				} else {
+					keys = append(keys, "e", "edit")
+				}
 			}
 			last = []string{"esc", "back", "?", "help"}
 		}
@@ -761,7 +765,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"p", "v", "f", "a", "c", "↑↓", "space", "u", "o", "e", "d", "tab", "y", "z", "+", "/", "type"} {
+	for _, key := range []string{"p", "E", "v", "f", "a", "c", "↑↓", "space", "u", "o", "e", "d", "tab", "y", "z", "+", "/", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}

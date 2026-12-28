@@ -370,6 +370,7 @@ func (m *model) helpLines() []string {
 		{"backspace", "remove the last word of the filter"},
 		{"enter  ← →", "fold, unfold"},
 		{"z", "fold or unfold all"},
+		{"e  E", "edit what the filter shows, or everything"},
 		{"y  p", "copy the value, copy the path for --select"},
 		{"", "Symbols"},
 		{symOn + "  " + symOff, "enabled or available, or not"},

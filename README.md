@@ -97,11 +97,13 @@ The filter has words with spaces between them. `-` and `+` write into it too, so
 | `.c8y_Hardware.model` | exactly this property. `.list[].url` is the one of all entries |
 | `-url`, `-.type`, `-=null` | the same words with a minus hide |
 
-For example, `software -url` shows the software list without the addresses. The filter and the folds stay for the next device, until you close the screen. Each kind of object has its own. Editing always opens the whole JSON.
+For example, `software -url` shows the software list without the addresses. The filter and the folds stay for the next device, until you close the screen. Each kind of object has its own.
 
 ### Edit JSON
 
 The JSON opens in the editor of `VISUAL` or `EDITOR`, otherwise in `vi`. An editor with a window must wait, e.g. `EDITOR="code --wait"`. Fields which only the server sets are left out.
+
+With a filter in the JSON view, `e` only opens the properties which are shown, and `E` opens all. The hidden ones are put back before anything is compared or sent, as the server replaces a whole fragment. If it isn't clear where a hidden property belongs, nothing is sent and your text is kept, e.g. when you add, remove or move entries of a list with hidden properties. Removing a fragment only removes the part which was shown.
 
 After you save and close it, a dialog shows what is different. Only the changed top-level fields are sent, and removed ones are sent as `null`. The dialog warns if somebody else changed the same fields while you were editing. A text which is not valid is kept, so you can open it again.
 

@@ -304,6 +304,8 @@ type draft struct {
 	before []byte // the text when the editor was opened
 	text   []byte
 	err    error
+	// part is the JSON with the hidden properties, if the text only has the shown ones
+	part *node
 	// operation is true if the text is a new operation for the targets, not a change of the row
 	operation bool
 	targets   []Row
@@ -336,8 +338,10 @@ type (
 	}
 )
 
-// startEdit reads the JSON and opens the editor
-func (m *model) startEdit(l list, rows []Row) tea.Cmd {
+var errNothingShown = errors.New("The filter shows nothing which can be changed. E edits the whole JSON")
+
+// startEdit reads the JSON and opens the editor. With a filter, only what it shows can be edited
+func (m *model) startEdit(l list, rows []Row, filter string) tea.Cmd {
 	switch {
 	case !m.session.canUpdate():
 		return m.readOnly()
@@ -356,7 +360,16 @@ func (m *model) startEdit(l list, rows []Row) tea.Cmd {
 			return draftMsg{err: err}
 		}
 		text, err := editable(l, doc)
-		return draftMsg{draft{list: l, row: row, before: text, text: text}, err}
+		d := draft{list: l, row: row, before: text, text: text}
+		if conditions := parseFilter(filter); err == nil && len(conditions) > 0 {
+			d.part = newTree(text)
+			d.part.filter(conditions, !narrows(conditions))
+			if len(d.part.shownKids()) == 0 {
+				return draftMsg{err: errNothingShown}
+			}
+			d.text = append(pretty(d.part.shownJSON()), '\n')
+		}
+		return draftMsg{d, err}
 	}
 }
 
@@ -371,7 +384,16 @@ func (m *model) edited(msg editedMsg) tea.Cmd {
 	if d.operation {
 		return m.editedOperation(d)
 	}
-	body, err := changedFields(d.list, d.before, d.text)
+	after, err := d.text, error(nil)
+	if d.part != nil {
+		if _, err = fields(d.text); err == nil {
+			after, err = d.part.merge(d.text)
+		}
+	}
+	var body []field
+	if err == nil {
+		body, err = changedFields(d.list, d.before, after)
+	}
 	if err != nil {
 		return m.keepDraft(d, err)
 	}
