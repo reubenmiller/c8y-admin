@@ -33,8 +33,8 @@ done
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Forget the active session and all c8y settings of the caller
-unset $(env | sed -n 's/^\(C8Y_[A-Za-z0-9_]*\)=.*/\1/p') BW_SESSION
+# Forget the active session and all c8y settings of the caller. With CI=true c8y ignores the mode of the session
+unset $(env | sed -n 's/^\(C8Y_[A-Za-z0-9_]*\)=.*/\1/p') BW_SESSION CI
 export GOWORK=off
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/c8y-admin-demo.XXXXXX")"
