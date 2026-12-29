@@ -133,7 +133,7 @@ func (m *model) logMenu(selected *Item) []menuItem {
 	item := *selected
 	return []menuItem{{key: "enter", label: "Show", short: "show", reads: true, do: func() tea.Cmd { return m.showLog(device, item) }},
 		get,
-		{key: "t", label: "Get it again", short: "again", note: note, do: func() tea.Cmd { return m.logAgain(device, item) }},
+		{key: "t", label: "Get it again", note: note, do: func() tea.Cmd { return m.logAgain(device, item) }},
 		{key: "w", label: "Save to a file", short: "save", reads: true, do: func() tea.Cmd { return m.saveLog(item) }}}
 }
 

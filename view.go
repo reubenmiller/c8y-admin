@@ -1086,7 +1086,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"p", "w", "y", "-", "+", "z", "E", "A", "D", "g", "L", "f", "c", "↑↓", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
+	for _, key := range []string{"L", "p", "w", "y", "-", "+", "z", "E", "A", "D", "g", "f", "c", "↑↓", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}

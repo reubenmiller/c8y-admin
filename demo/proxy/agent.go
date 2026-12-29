@@ -45,6 +45,7 @@ type operation struct {
 	Firmware *software       `json:"c8y_Firmware"`
 	Config   *config         `json:"c8y_DownloadConfigFile"`
 	Upload   *config         `json:"c8y_UploadConfigFile"`
+	Logfile  *logfile        `json:"c8y_LogfileRequest"`
 	Profile  *struct {
 		Firmware *software  `json:"firmware"`
 		Software []software `json:"software"`
@@ -164,6 +165,15 @@ func (a *agent) execute(op operation, name string) {
 		if err != nil {
 			body["status"], body["failureReason"] = "FAILED", err.Error()
 		}
+	case op.Logfile != nil:
+		time.Sleep(time.Second)
+		address, err := a.logFile(op, name)
+		if err != nil {
+			body["status"], body["failureReason"] = "FAILED", err.Error()
+			break
+		}
+		op.Logfile.File = address
+		body["c8y_LogfileRequest"] = op.Logfile
 	case op.Software != nil, op.Firmware != nil, op.Profile != nil:
 		time.Sleep(2 * time.Second)
 		if op.Profile != nil {

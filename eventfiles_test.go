@@ -25,7 +25,7 @@ func startEvents(t *testing.T, mode string) (*fakeBackend, *model) {
 func TestShowTheFileOfAnEvent(t *testing.T) {
 	_, m := startEvents(t, "prod")
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 24})
-	wantText(t, m, "File", "../../agent.log", "photo.png", "p show file", "w save file")
+	wantText(t, m, "File", "10 B", "6 B", "p show file", "w save file")
 	press(m, "p")
 	wantText(t, m, "started", "of the event The log was sent", "w save")
 	lacksText(t, m, "e edit")

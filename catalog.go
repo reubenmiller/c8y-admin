@@ -147,15 +147,18 @@ var specs = map[list]*listSpec{
 			return Row{Title: text(doc, "text"), State: strings.ToLower(text(doc, "severity")), Source: source(doc), Time: when(doc, "time"),
 				Cells: []string{sourceName(doc), strings.ToLower(text(doc, "severity")), status, count, ""}}
 		}},
-	eventsList: {arg: "events", title: "Events", noun: "event", cols: []string{"Event", "Device", "Type", "File", "Time"},
+	eventsList: {arg: "events", title: "Events", noun: "event", cols: []string{"Event", "Device", "File", "Type", "Time"},
 		hint: "text, type or device", path: "/event/events", key: "events", doc: "/event/events/", in: "device", inFlag: "source",
 		filter: []formField{{name: "type", label: "Type", path: "type"}, timeField},
 		row: func(doc gjson.Result) Row {
-			file := ""
+			file := "" // the size of the file, if the event has one
 			if a, ok := eventFile(doc); ok {
-				file = a.title()
+				file = "yes"
+				if a.size > 0 {
+					file = fileSize(a.size)
+				}
 			}
-			return Row{Title: text(doc, "text"), Source: source(doc), Time: when(doc, "time"), Cells: []string{sourceName(doc), text(doc, "type"), file, ""}}
+			return Row{Title: text(doc, "text"), Source: source(doc), Time: when(doc, "time"), Cells: []string{sourceName(doc), file, text(doc, "type"), ""}}
 		}},
 	operationsList: {arg: "operations", title: "Operations", noun: "operation", cols: []string{"Operation", "Device", "Status", "Time"},
 		hint: "text, status or device", path: "/devicecontrol/operations", key: "operations", doc: "/devicecontrol/operations/", in: "device", inFlag: "deviceId",

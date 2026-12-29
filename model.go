@@ -3,8 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"maps"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"

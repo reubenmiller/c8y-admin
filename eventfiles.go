@@ -32,6 +32,9 @@ func eventFile(doc gjson.Result) (attached, bool) {
 	if at.Get("contentType").Exists() {
 		kind = text(at, "contentType")
 	}
+	if kind, _, _ = strings.Cut(kind, ";"); strings.HasPrefix(kind, "multipart/") {
+		kind = "" // that is how it was sent, not what it is
+	}
 	return attached{name: text(at, "name"), kind: kind, size: at.Get("length").Int()}, true
 }
 
