@@ -168,11 +168,16 @@ func configBody(label, kind, name, address string) []field {
 
 // ---- files ----
 
-// file is a configuration which the device sent
+// file is a text file which is shown, e.g. a configuration which the device sent
 type file struct {
 	device Row
 	item   Item
 	text   []byte
+	// of says where it is from, if it is not from the device
+	of     string
+	name   string // the name to save it with
+	mime   string
+	config bool // a configuration, which can be edited
 }
 
 type fileMsg struct {
@@ -194,7 +199,7 @@ func (m *model) readFile(device Row, item Item, edit bool) tea.Cmd {
 	backend := m.backend
 	return func() tea.Msg {
 		text, err := backend.File(event)
-		return fileMsg{file{device, item, text}, edit, err}
+		return fileMsg{file{device: device, item: item, text: text, name: fileName(item.ID), config: true}, edit, err}
 	}
 }
 
@@ -213,6 +218,8 @@ func (m *model) fileRead(msg fileMsg) tea.Cmd {
 		return nil
 	case msg.err != nil:
 		return m.notify(noticeError, "Could not read "+f.item.Title+": "+msg.err.Error())
+	case !isText(f.text) && !f.config:
+		return m.notText(f)
 	case !isText(f.text):
 		return m.notify(noticeError, fmt.Sprintf("%s is not a text (%s)", f.item.Title, fileSize(int64(len(f.text)))))
 	case msg.edit:
@@ -239,7 +246,14 @@ func (m *model) fileKey(key string) tea.Cmd {
 		m.popup = noPopup
 	case "y":
 		return m.copied(string(m.file.text), m.file.item.Title)
+	case "w":
+		m.popup = noPopup
+		data := m.file.text
+		return m.saveAs("Save "+m.file.item.Title, m.file.name, func(path string) tea.Cmd { return m.writeFile(path, data) })
 	case "e":
+		if !m.file.config {
+			return nil
+		}
 		if !m.session.canUpdate() {
 			return m.readOnly()
 		}

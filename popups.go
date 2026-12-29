@@ -93,7 +93,11 @@ func (m *model) drawPopup(lines []string) []string {
 			body = append(m.commandLines(m.result.commands[0], wide-2), append([]string{""}, body...)...)
 		}
 	case filePopup:
-		f.title = bold.Render(m.file.item.Title) + "  " + fg(t.subtle).Render("of "+m.file.device.Title+", read "+m.ago(m.file.item.Time))
+		of := m.file.of
+		if of == "" {
+			of = "of " + m.file.device.Title + ", read " + m.ago(m.file.item.Time)
+		}
+		f.title = bold.Render(m.file.item.Title) + "  " + fg(t.subtle).Render(of)
 		body = m.fileLines(wide - 2)
 	case itemPopup:
 		f.title = bold.Render(m.item.Title)
@@ -478,6 +482,9 @@ func (m *model) helpLines() []string {
 		{"/  f", "software: filter, next type"},
 		{"g  e", "configuration: get it from the device, edit and send"},
 		{"p  i", "configuration: send one of the repository, or a file"},
+		{"g  t  w", "logs: get one, get it again, save it to a file"},
+		{"n  D  u", "remote access: new passthrough, delete, connect as a user"},
+		{"p  w", "events: show or save the file"},
 		{"", "JSON"},
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
 		{"-  +", "hide the property, show only this one"},

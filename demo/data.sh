@@ -27,6 +27,26 @@ awk -F, 'NR <= 12 { print $6 }' "$WORK/joined.csv" | while read -r id; do
     done
 done &
 
+# remote access of the first devices
+awk -F, '$1 ~ /^(Pump 001|Valve 002|Meter 003|Gateway 004|Chiller 005)$/ { print $6 }' "$WORK/joined.csv" | while read -r id; do
+    c8y remoteaccess configurations create-passthrough --device "$id" --name ssh --force </dev/null >/dev/null
+    c8y remoteaccess configurations create-vnc --device "$id" --name display --hostname 192.0.2.20 --port 5900 --force </dev/null >/dev/null
+done &
+
+# events with a file, a text and a small picture
+(
+    id="$(awk -F, '$1 == "Pump 001" { print $6 }' "$WORK/joined.csv")"
+    printf 'Self test of the pump\nPressure sensor: ok\nMotor: ok\n' >"$WORK/selftest.log"
+    printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==' | base64 -d >"$WORK/photo.png"
+    # attach <type> <text> <file> <age>
+    attach() {
+        event="$(c8y events create --device "$id" --type "$1" --text "$2" --time "$4" --force --select id -o csv </dev/null)"
+        c8y events createBinary --id "$event" --file "$3" --force </dev/null >/dev/null
+    }
+    attach demo_SelfTest "Self test finished" "$WORK/selftest.log" -5min
+    attach demo_Photo "Photo of the pump" "$WORK/photo.png" -10min
+) &
+
 # repository
 (
     while IFS=, read -r name kind text versions; do

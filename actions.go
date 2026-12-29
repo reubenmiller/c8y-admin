@@ -264,6 +264,7 @@ func actionsOf(l list) []action {
 			action{label: "Set the severity", quiet: true, do: setSeverity}, ofDevice)
 	case eventsList:
 		add(ofDevice, remove(l, []string{"events", "delete", "--id", placeholder}, ""))
+		add(fileActions...)
 	case operationsList:
 		cancel := change(l, "l", "Cancel", isValue("status", "PENDING", "EXECUTING"), func(rows []Row) Command {
 			return Command{Do: []string{"operations", "cancel", "--id", placeholder}, Rows: rows, Say: "Cancel %s", Past: "Canceled %s", Sign: symRemove,
@@ -316,6 +317,7 @@ func actionsOf(l list) []action {
 				}})
 			return nil
 		}}, remove(l, []string{"binaries", "delete", "--id", placeholder}, ""))
+		add(binaryActions...)
 
 	case usersList, deviceUsersList:
 		add(action{key: "g", label: "Groups", do: func(m *model, _ []Row) tea.Cmd { return m.openPanel() }, reads: true},
