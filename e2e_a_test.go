@@ -112,6 +112,62 @@ func TestE2EPassthrough(t *testing.T) {
 	term.waitExit()
 }
 
+// startSSH opens the connection of Pump 001 in an interactive shell, with a script instead of ssh
+func startSSH(t *testing.T, script string) *terminal {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	term := openTerminal(t, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "bash", "--norc", "--noprofile", "-i")
+	term.send("PS1='shell> '; stty -a > " + filepath.Join(bin, "before") + "\r")
+	term.wait("\nshell>")
+	term.send("c8y admin\r")
+	openSection(t, term, "Pump 001", "0", "display")
+	term.wait("192.0.2.20:5900")
+	if !strings.Contains(term.text(), "▌ ssh") {
+		term.send("\x1b[B")
+		term.wait("▌ ssh")
+	}
+	term.send("\r")
+	term.check = func() {
+		term.send("q")
+		term.waitGone("Overview")
+		term.send("stty -a > " + filepath.Join(bin, "after") + "; echo shell-$((40 + 2))\r")
+		term.wait("shell-42")
+		before, after := waitFile(t, filepath.Join(bin, "before"), "icanon"), waitFile(t, filepath.Join(bin, "after"), "icanon")
+		if before != after {
+			t.Errorf("the terminal is not as before:\n%s\n%s", before, after)
+		}
+	}
+	return term
+}
+
+// Ctrl+C is for ssh only: neither c8y nor this program ends, and the shell does not come back
+func TestE2EInterruptedSSH(t *testing.T) {
+	parallel(t)
+	term := startSSH(t, "echo 'demo-ssh: waiting for the device'\nexec sleep 60\n")
+	term.wait("Connecting to Pump 001 with SSH", "demo-ssh: waiting for the device")
+	term.snap("a9-ssh-waits")
+	term.send("\x1a") // nor does Ctrl+Z stop it
+	time.Sleep(200 * time.Millisecond)
+	term.send("ls -l\r\x03")
+	term.wait("Overview", "192.0.2.20:5900", "The SSH connection was cancelled")
+	term.snap("a10-ssh-interrupted")
+	term.check()
+}
+
+// A connection which breaks can leave everything of the program on the device switched on
+func TestE2EBrokenSSH(t *testing.T) {
+	parallel(t)
+	term := startSSH(t, "stty raw -echo\nprintf '\\033[?1049h\\033[?1003h\\033[?1006h\\033[5;10r\\033[31;44mdemo-ssh: broken'\nsleep 1\nexit 255\n")
+	term.wait("Press enter to go back")
+	term.snap("a11-ssh-broken")
+	term.send("\r")
+	term.wait("Overview", "The SSH connection failed")
+	term.check()
+}
+
 // The fake server has no device behind the connection, and ssh is replaced by a script which fails
 func TestE2EFailedSSH(t *testing.T) {
 	parallel(t)

@@ -130,7 +130,7 @@ type model struct {
 	// openEditor is another function in tests
 	openEditor func(draft) tea.Cmd
 	// connect runs a command which uses the terminal, and is another function in tests
-	connect func(*exec.Cmd) tea.Cmd
+	connect func(cmd *exec.Cmd, title string) tea.Cmd
 
 	opTarget     opTarget
 	shell        string
@@ -166,7 +166,7 @@ func newModel(backend Backend, session Session) *model {
 	m := &model{backend: backend, session: session, width: 80, height: 24, theme: newTheme(true),
 		spinTime: 80 * time.Millisecond, noticeTime: 8 * time.Second,
 		restTime: 200 * time.Millisecond, pollTime: time.Second, refreshTime: 5 * time.Second, now: time.Now,
-		details: map[detailKey]*detail{}, openEditor: runEditor, connect: runInTerminal,
+		details: map[detailKey]*detail{}, openEditor: runEditor, connect: connectInTerminal,
 		treeStates: map[string]*treeState{}, copyText: copyToClipboard}
 	for i := range m.pages {
 		m.pages[i] = newPage(list(i), backend)

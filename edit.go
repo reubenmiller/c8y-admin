@@ -548,7 +548,7 @@ func runEditor(d draft) tea.Cmd {
 		_ = os.RemoveAll(folder)
 		return failed(err)
 	}
-	return tea.ExecProcess(editorCommand(path), func(err error) tea.Msg {
+	return tea.Exec(&terminalCommand{Cmd: editorCommand(path)}, func(err error) tea.Msg {
 		defer func() { _ = os.RemoveAll(folder) }()
 		if err != nil {
 			return editedMsg{draft: d, err: fmt.Errorf("the editor failed (%w). Set EDITOR to use another one", err)}

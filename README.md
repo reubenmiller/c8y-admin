@@ -152,7 +152,7 @@ The part "Access" lists the remote access configurations of the device. Password
 | `U` | connect as another user |
 | `n`, `D` | new passthrough, delete |
 
-SSH uses the terminal until you leave it. If it fails at once, its message stays until you press enter.
+SSH uses the terminal until you leave it with `exit`. While it connects, Ctrl+C cancels and comes back to the device. If the connection fails, its message stays until you press enter, and the terminal is put back as it was.
 
 ### Child devices and external IDs
 

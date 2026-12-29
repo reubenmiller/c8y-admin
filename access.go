@@ -1,16 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/url"
-	"os/exec"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/tidwall/gjson"
@@ -19,8 +14,6 @@ import (
 const (
 	passthrough = "PASSTHROUGH"
 	noAccess    = emptyNote("Remote access is not available in this tenant")
-	// quickEnd is the time in which a connection fails, so that its message is kept on the screen
-	quickEnd = 10 * time.Second
 )
 
 func accessSpec() sectionSpec {
@@ -164,7 +157,7 @@ func (m *model) ssh(device Row, item Item, user string) tea.Cmd {
 	if err != nil {
 		return m.notify(noticeError, "Could not start SSH: "+err.Error())
 	}
-	return m.connect(cmd)
+	return m.connect(cmd, "Connecting to "+clean(device.Title)+" with SSH. Ctrl+C cancels, and exit ends the session.")
 }
 
 func isUser(name string) error {
@@ -185,67 +178,19 @@ func (m *model) askUser(device Row, item Item) tea.Cmd {
 
 // sshMsg comes when the connection ended
 type sshMsg struct {
-	err   error
-	quick bool
+	err    error
+	failed bool // the connection, not a command on the device
 }
 
 func (m *model) sshEnded(msg sshMsg) tea.Cmd {
+	if errors.Is(msg.err, errInterrupted) {
+		return m.notify(noticeInfo, "The SSH connection was cancelled")
+	}
 	// after a long session the code is from the last command on the device
-	if msg.err == nil || !msg.quick {
+	if msg.err == nil || !msg.failed {
 		return nil
 	}
 	return m.notify(noticeError, "The SSH connection failed: "+msg.err.Error())
-}
-
-// terminalCommand runs a command in the terminal. If it fails at once, its message would be gone
-// with the screen, so it waits for enter
-type terminalCommand struct {
-	*exec.Cmd
-	quick bool
-}
-
-func (c *terminalCommand) SetStdin(r io.Reader) {
-	if c.Stdin == nil {
-		c.Stdin = r
-	}
-}
-
-func (c *terminalCommand) SetStdout(w io.Writer) {
-	if c.Stdout == nil {
-		c.Stdout = w
-	}
-}
-
-func (c *terminalCommand) SetStderr(w io.Writer) {
-	if c.Stderr == nil {
-		c.Stderr = w
-	}
-}
-
-func (c *terminalCommand) Run() error {
-	start := time.Now()
-	err := c.Cmd.Run()
-	if c.quick = err != nil && time.Since(start) < quickEnd; c.quick {
-		_, _ = fmt.Fprint(c.Stderr, "\nPress enter to go back ")
-		waitForEnter(c.Stdin)
-	}
-	return err
-}
-
-// waitForEnter reads byte by byte, so that nothing of what is typed after it is taken
-func waitForEnter(r io.Reader) {
-	b := make([]byte, 1)
-	for r != nil {
-		n, err := r.Read(b)
-		if err != nil || (n == 1 && bytes.ContainsAny(b, "\r\n")) {
-			return
-		}
-	}
-}
-
-func runInTerminal(cmd *exec.Cmd) tea.Cmd {
-	c := &terminalCommand{Cmd: cmd}
-	return tea.Exec(c, func(err error) tea.Msg { return sshMsg{err, c.quick} })
 }
 
 // ---- changes ----

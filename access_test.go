@@ -19,7 +19,7 @@ func startAccess(t *testing.T, mode, configs string) (*fakeBackend, *model, *[]s
 		b.answers[accessPath] = configs
 	}
 	var connected []string
-	m.connect = func(cmd *exec.Cmd) tea.Cmd {
+	m.connect = func(cmd *exec.Cmd, _ string) tea.Cmd {
 		connected = append(connected, strings.Join(cmd.Args[1:], " "))
 		return nil
 	}
@@ -57,6 +57,10 @@ func TestConnectWithSSH(t *testing.T) {
 	wantRan(t, b)
 	m.Update(sshMsg{errors.New("exit status 255"), true})
 	wantText(t, m, "The SSH connection failed: exit status 255")
+	m.Update(sshMsg{err: errors.New("exit status 1")}) // of the last command on the device
+	lacksText(t, m, "exit status 1\n")
+	m.Update(sshMsg{err: errInterrupted})
+	wantText(t, m, "The SSH connection was cancelled")
 	press(m, "down enter")
 	wantRan(t, b, "applications open --application devicemanagement --device 101 --page remote_access")
 }
@@ -105,7 +109,7 @@ func TestWaitForEnter(t *testing.T) {
 		t.Errorf("left %d", r.Len())
 	}
 	out := &strings.Builder{}
-	c := &terminalCommand{Cmd: exec.Command("false")}
+	c := &terminalCommand{Cmd: exec.Command("false"), keep: true}
 	c.SetStdin(strings.NewReader("\n"))
 	c.SetStdout(out)
 	c.SetStderr(out)

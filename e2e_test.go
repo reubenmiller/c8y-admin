@@ -26,6 +26,7 @@ import (
 const waitTime = 8 * time.Second
 
 type terminal struct {
+	check  func() // ends the program and looks at the shell
 	t      *testing.T
 	pty    *os.File
 	screen *cvt.SafeEmulator
@@ -35,7 +36,13 @@ type terminal struct {
 
 func openAdmin(t *testing.T, env string, args ...string) *terminal {
 	t.Helper()
-	cmd := exec.Command("c8y", args...)
+	return openTerminal(t, env, "c8y", args...)
+}
+
+// openTerminal starts a program in a terminal
+func openTerminal(t *testing.T, env, name string, args ...string) *terminal {
+	t.Helper()
+	cmd := exec.Command(name, args...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "SSH_CONNECTION=test", env) // over SSH the clipboard of this computer is not used
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 120})
 	if err != nil {
