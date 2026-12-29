@@ -996,8 +996,8 @@ func (m *model) keyLine(y int) string {
 			keys[1] = "review"
 		}
 	case m.popup == filePopup:
-		keys, last = []string{"↑↓", "scroll", "y", "copy", "esc", "close"}, nil
-		if m.session.canUpdate() {
+		keys, last = []string{"↑↓", "scroll", "y", "copy", "w", "save", "esc", "close"}, nil
+		if m.session.canUpdate() && m.file.config {
 			keys = append([]string{"e", "edit and send"}, keys...)
 		}
 	case m.focus == onPage && m.open.typing:
@@ -1034,6 +1034,10 @@ func (m *model) keyLine(y int) string {
 		}
 		keys = append(append(keys, m.actionKeys(l, rows)...), "x", "actions")
 		if i := slices.Index(keys, "s"); i >= 0 && m.open.section == servicesSection && l == devicesList {
+			keys = slices.Delete(keys, i, i+2)
+		}
+		// the page is the one of the device already
+		if i := slices.Index(keys, "g"); i >= 0 && l != m.open.key.list {
 			keys = slices.Delete(keys, i, i+2)
 		}
 		if len(m.jobs) > 0 {
@@ -1082,7 +1086,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"p", "y", "-", "+", "z", "E", "A", "D", "g", "L", "f", "c", "↑↓", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
+	for _, key := range []string{"p", "w", "y", "-", "+", "z", "E", "A", "D", "g", "L", "f", "c", "↑↓", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}

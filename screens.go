@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -174,7 +175,10 @@ func (m *model) pageBody() []string {
 	}
 	items := m.pageItems()
 	if p := d.parts[o.section]; p != nil {
+		var quiet emptyNote
 		switch {
+		case errors.As(p.err, &quiet):
+			return note(string(quiet))
 		case p.err != nil:
 			return []string{"  " + fg(t.bad).Render("Could not load: "+clean(p.err.Error()))}
 		case !p.loaded && len(items) == 0:

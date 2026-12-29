@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"maps"
 	"slices"
 	"strconv"
@@ -125,6 +126,8 @@ type model struct {
 	preparing string // shown while something is read before a dialog
 	// openEditor is another function in tests
 	openEditor func(draft) tea.Cmd
+	// connect runs a command which uses the terminal, and is another function in tests
+	connect func(*exec.Cmd) tea.Cmd
 
 	opTarget     opTarget
 	shell        string
@@ -160,7 +163,7 @@ func newModel(backend Backend, session Session) *model {
 	m := &model{backend: backend, session: session, width: 80, height: 24, theme: newTheme(true),
 		spinTime: 80 * time.Millisecond, noticeTime: 8 * time.Second,
 		restTime: 200 * time.Millisecond, pollTime: time.Second, refreshTime: 5 * time.Second, now: time.Now,
-		details: map[detailKey]*detail{}, openEditor: runEditor,
+		details: map[detailKey]*detail{}, openEditor: runEditor, connect: runInTerminal,
 		treeStates: map[string]*treeState{}, copyText: copyToClipboard}
 	for i := range m.pages {
 		m.pages[i] = newPage(list(i), backend)
@@ -243,6 +246,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.fileRead(msg)
 	case detailMsg:
 		cmd = m.detailRead(msg)
+	case reportMsg:
+		cmd = m.reported(msg)
+	case sshMsg:
+		cmd = m.sshEnded(msg)
 	case draftMsg:
 		m.preparing = ""
 		if errors.Is(msg.err, errNothingShown) {

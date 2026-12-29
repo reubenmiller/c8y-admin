@@ -43,6 +43,11 @@ func (m *model) tableNames(width int, cells ...cell) string {
 
 // ---- sections with an own request ----
 
+// emptyNote says why a section has nothing. It is not shown as an error
+type emptyNote string
+
+func (e emptyNote) Error() string { return string(e) }
+
 // sectionSpec describes a section which has an own request, lines and actions
 type sectionSpec struct {
 	empty string // is shown if there are no items
@@ -150,7 +155,11 @@ func (m *model) eventLine(item Item, cursor bool, width int, heading string) str
 	if width < 50 {
 		kind = 0
 	}
-	cells := []cell{{text: item.Title, wide: max(8, width-kind-data-when-6)}, {text: item.Kind, wide: kind, style: fg(m.theme.info)},
+	title := item.Title
+	if data == 0 && hasFile(Row{Doc: item.Doc}) {
+		title = "(file) " + title // there is no column which says it
+	}
+	cells := []cell{{text: title, wide: max(8, width-kind-data-when-6)}, {text: item.Kind, wide: kind, style: fg(m.theme.info)},
 		{text: item.Value, wide: data, style: fg(m.theme.subtle)}, {text: m.ago(item.Time), wide: when, style: fg(m.theme.subtle)}}
 	if heading != "" {
 		cells[3].text = heading
@@ -166,19 +175,11 @@ func (m *model) eventsHaveData() bool {
 // eventData is what an event has besides its text and type: the file, or the names of the
 // fragments and the short values
 func eventData(doc gjson.Result) string {
-	if doc.Get("c8y_IsBinary").Exists() {
-		file := doc
-		if !file.Get("name").Exists() {
-			file = doc.Get("c8y_IsBinary")
+	if a, ok := eventFile(doc); ok {
+		if a.size > 0 {
+			return a.title() + ", " + fileSize(a.size)
 		}
-		name := text(file, "name")
-		if name == "" {
-			name = "file"
-		}
-		if size := file.Get("length"); size.Exists() {
-			name += ", " + fileSize(size.Int())
-		}
-		return name
+		return a.title()
 	}
 	var parts []string
 	doc.ForEach(func(key, value gjson.Result) bool {
