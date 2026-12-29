@@ -8,17 +8,19 @@ It covers what is used most in Device management and Administration of the web U
 |---|---|---|
 | Devices | devices | shell command, restart, install and remove software, firmware, configuration, device profile, your own operation, add to a group, availability interval, edit, delete |
 | | groups, smart groups | open their devices, create, edit, delete, send a bulk operation to a group, save the filter of the devices as a smart group |
-| | alarms, events | acknowledge, clear, set active again, change the severity, delete events |
+| | the page of a device | log files, configurations, remote access with SSH, child devices as a tree, external IDs |
+| | alarms, events | acknowledge, clear, set active again, change the severity, delete events, show, save and attach files |
 | | operations, bulk operations | cancel, send again, see the progress |
 | | services of a device | start, stop, restart and own commands, edit, delete |
 | | registration | register several devices at once, accept, delete |
-| Repository | software, firmware and their versions, configuration, device profiles, files | create, upload, edit, delete |
+| Repository | software, firmware and their versions, configuration, device profiles, files | create, upload, show, save, edit, delete. Put a device profile together from the lists, and send it to devices |
 | Users | users, device users | create, change groups, enable, disable, reset the password, delete |
 | | roles (global) | create, add and remove permissions, delete |
 | Tenant | applications | subscribe microservices to this tenant, delete |
 | | tenants | create, applications, suspend, activate, delete. This needs the management tenant or an enterprise tenant |
 | | options, retention rules, certificates, features | create, change, enable, disable, delete |
 | | audit log | search and filter |
+| | usage, usage by tenant | requests, devices, storage and written data for each day and each tenant |
 
 Everything works for one row or many. The JSON of all rows can be shown, and most of it edited in your own editor, also for several devices at once.
 
@@ -87,6 +89,9 @@ Without a selection, the row at the cursor is used. The most important keys of a
 | Alarms | `m` acknowledge, `l` clear, `g` go to the device |
 | Operations | `l` cancel, `t` send again, `g` go to the device |
 | Registration | `m` accept |
+| Events, files | `p` show the file, `w` save it. "Attach a file" is in the menu |
+| Device profiles | `n` new, `+` add software, `-` remove an entry, `p` send to devices. Firmware and configurations are in the menu |
+| Usage | `f` period |
 | Users | `g` groups, `e` enable, `d` disable |
 | Tenants | `g` applications |
 | Options | a tree by category. Enter, `h` and `l` fold and unfold a category, `z` all of them. An action on a category is for all options in it |
@@ -109,6 +114,35 @@ The part "Configuration" lists the types of `c8y_SupportedConfigurations`, which
 | `i` | send a file of this computer |
 
 `e` and `i` store the file in the repository first, as the device downloads it from there. It stays there until you delete it. The dialog warns if another file was installed after the last `g`. It does not notice changes which were made on the device itself, so use `g` first if you are not sure.
+
+### Log files
+
+The part "Logs" lists the log files which were requested from the device in the last 30 days.
+
+| Key | |
+|---|---|
+| `g` | get a log file: which log, the period, only lines with a text, and how many lines at most |
+| enter | show the file |
+| `t` | get it again, for the same time until now |
+| `w` | save it to a file |
+
+### Remote access
+
+The part "Access" lists the remote access configurations of the device. Passwords and keys are never shown.
+
+| Key | |
+|---|---|
+| enter | connect with SSH if it is a passthrough. The others, e.g. VNC, open in the web UI |
+| `U` | connect as another user |
+| `n`, `D` | new passthrough, delete |
+
+SSH uses the terminal until you leave it. If it fails at once, its message stays until you press enter.
+
+### Child devices and external IDs
+
+The part "Children" shows the child devices as a tree, up to 5 levels and 300 devices. Enter opens one, and escape comes back. `+` adds devices, and `-` removes one from its parent, which does not delete the device.
+
+The part "IDs" has the external IDs by which the device is found. `y` copies one, `n` adds one, and `D` removes it. A device which connects with a removed ID is registered as a new one.
 
 ### Many rows at once
 
@@ -201,10 +235,11 @@ The colors follow a dark or light terminal. With less than 96 columns, the panel
 - Long lists are read 100 at a time. The search of alarms, events, operations and the audit log only looks at the newest 2000, as the server can't search their text. Their filter looks at all.
 - A device group shows its own devices, not the ones of its subgroups.
 - The page of a device shows the alarms and operations of the last 30 days, at most 50. The measurements are the newest 500, and there is no chart to zoom.
-- Not here, though the web UI has it: dashboards, smart rules, the map, child devices as a tree, remote access, log files, configurations without a type (`c8y_Configuration` with a text), inventory roles and single sign-on. c8y has commands for some of them.
+- Not here, though the web UI has it: dashboards, smart rules, the map, the viewers for VNC and Telnet, the upload of applications, configurations without a type (`c8y_Configuration` with a text), inventory roles and single sign-on.
 - The fake server can't search in several fields at once, and accepts invalid queries. The proxy of the demo does the search and rejects invalid queries, following the API documentation.
 - The fake server does not store which tenant has which application, does not count alarms, and does not run bulk operations. The proxy of the demo does it, so these parts were tested against our own idea of the API, not against the one of Cumulocity.
-- It was not tried with a tenant, on Windows, or with more than a few hundred users and devices.
+- Log files, remote access, child devices, external IDs, device profiles, usage and files were only tried with the fake server and simulated devices, not with a tenant. An SSH connection was not tried, only one which fails.
+- It was not tried on Windows, or with more than a few hundred users and devices.
 
 ## Tests
 
