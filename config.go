@@ -225,47 +225,7 @@ func (m *model) fileRead(msg fileMsg) tea.Cmd {
 	case msg.edit:
 		return m.openEditor(draft{list: devicesList, row: f.device, config: f.item.ID, outdated: outdatedFile(f.item), before: f.text, text: f.text})
 	}
-	m.file, m.popup, m.scroll = f, filePopup, 0
-	return nil
-}
-
-func (m *model) fileLines(width int) []string {
-	if len(strings.TrimSpace(string(m.file.text))) == 0 {
-		return []string{"  " + fg(m.theme.subtle).Render("The file is empty")}
-	}
-	lines := textLines(string(m.file.text), width-4)
-	for i := range lines {
-		lines[i] = "  " + lines[i]
-	}
-	return lines
-}
-
-func (m *model) fileKey(key string) tea.Cmd {
-	switch key {
-	case "esc", "q", "enter", "backspace":
-		m.popup = noPopup
-	case "y":
-		return m.copied(string(m.file.text), m.file.item.Title)
-	case "w":
-		m.popup = noPopup
-		data := m.file.text
-		return m.saveAs("Save "+m.file.item.Title, m.file.name, func(path string) tea.Cmd { return m.writeFile(path, data) })
-	case "e":
-		if !m.file.config {
-			return nil
-		}
-		if !m.session.canUpdate() {
-			return m.readOnly()
-		}
-		m.popup = noPopup
-		return m.fileRead(fileMsg{file: m.file, edit: true})
-	case "home":
-		m.scroll = 0
-	case "end":
-		m.scroll = m.scrollable
-	default:
-		m.scrollKey(key)
-	}
+	m.viewFile(f)
 	return nil
 }
 

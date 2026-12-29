@@ -142,6 +142,26 @@ The part "Logs" lists the log files which were requested from the device in the 
 | `t` | get it again, for the same time until now |
 | `w` | save it to a file |
 
+### Search in logs and configurations
+
+The view of a log file, a configuration or a file of an event has the keys of `less` and `vim`.
+
+| Key | |
+|---|---|
+| `/`, `n`, `N` | search while you type, next match, previous match |
+| `&` | show only the lines which match. `!text` shows those which do not |
+| `+`, `-` | more or fewer lines around those of the filter |
+| `ctrl+r` | while you type: use a regular expression, e.g. `error\|warn` or `timeout=\d+` |
+| `ctrl+t` | while you type: match case |
+| `↑`, `↓` | while you type: earlier searches |
+| `:`, `g`, `G` | go to a line, to the start, to the end |
+| space, `b` | one page down, up. `ctrl+d` and `ctrl+u` move half a page |
+| `S` | wrap long lines or not. Without wrapping, `←` and `→` move sideways |
+| `#` | numbers of the lines |
+| `y`, `w` | copy the file, or only the lines of the filter. Save the whole file |
+
+A plain search ignores the case, unless you type a capital letter. If you remove the filter, the current line stays on the screen, with the lines around it. Escape clears the search, then the filter, then closes the file.
+
 ### Remote access
 
 The part "Access" lists the remote access configurations of the device. Passwords and keys are never shown.

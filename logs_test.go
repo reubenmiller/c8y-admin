@@ -154,16 +154,10 @@ func TestDeviceWithoutLogs(t *testing.T) {
 
 func TestFileUsesTheWidthForLongLines(t *testing.T) {
 	_, m := startDevices(t, "dev")
-	m.popup, m.file.text = filePopup, []byte("short\n")
-	if wide := m.popupWidth(); wide != 100 {
-		t.Error(wide)
-	}
-	m.file.text = []byte("short\n" + strings.Repeat("x", 110) + "\n")
-	if wide := m.popupWidth(); wide != 117 {
-		t.Error(wide)
-	}
-	m.file.text = []byte(strings.Repeat("x", 500))
-	if wide := m.popupWidth(); wide != m.width-4 {
-		t.Error(wide)
+	for text, want := range map[string]int{"short\n": 100, "short\n" + strings.Repeat("x", 110) + "\n": 115, strings.Repeat("x", 500): m.width - 4} {
+		m.viewFile(file{text: []byte(text)})
+		if wide := m.popupWidth(); wide != want {
+			t.Error(wide, want)
+		}
 	}
 }

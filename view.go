@@ -1007,10 +1007,7 @@ func (m *model) keyLine(y int) string {
 			keys[1] = "review"
 		}
 	case m.popup == filePopup:
-		keys, last = []string{"↑↓", "scroll", "y", "copy", "w", "save", "esc", "close"}, nil
-		if m.session.canUpdate() && m.file.config {
-			keys = append([]string{"e", "edit and send"}, keys...)
-		}
+		keys, last = m.fileKeys()
 	case m.popup == noPopup && m.chartShown():
 		keys = []string{"t", "period", "←", "earlier", "→", "later", "+", "zoom in", "-", "zoom out", "↑↓", "series", "y", "copy", "x", "actions"}
 		last = []string{"esc", "back", "?", "help"}

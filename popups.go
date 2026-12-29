@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,9 +19,7 @@ func (m *model) popupWidth() int {
 		wide = max(wide, min(m.width-4, 100))
 	}
 	if m.popup == filePopup {
-		for line := range bytes.Lines(m.file.text) { // long lines of a log need the whole screen
-			wide = max(wide, min(m.width-4, len(line)+6))
-		}
+		wide = max(wide, min(m.width-4, m.view.longest+m.view.gutter()+5)) // long lines of a log need the whole screen
 	}
 	return wide
 }
@@ -104,7 +101,8 @@ func (m *model) drawPopup(lines []string) []string {
 			of = "of " + m.file.device.Title + ", read " + m.ago(m.file.item.Time)
 		}
 		f.title = bold.Render(m.file.item.Title) + "  " + fg(t.subtle).Render(of)
-		body = m.fileLines(wide - 2)
+		m.view.build(wide - 2)
+		body = make([]string, m.view.most) // drawn when the position is known
 	case itemPopup:
 		f.title = bold.Render(m.item.Title)
 		v = m.openTree()
@@ -143,7 +141,7 @@ func (m *model) drawPopup(lines []string) []string {
 	if m.popup == shellPopup {
 		head = []string{"", m.shellInput(wide - 2), ""}
 	}
-	if v != nil {
+	if v != nil || m.popup == filePopup {
 		head = []string{"", ""}
 	}
 	if len(foot) == 0 {
@@ -163,7 +161,7 @@ func (m *model) drawPopup(lines []string) []string {
 	if v != nil {
 		content = max(content, v.most)
 	}
-	space := max(1, min(content, len(lines)-2-len(head)-len(foot)))
+	space := max(1, min(content, len(lines)-3-len(head)-len(foot))) // the last line has the messages
 	m.scrollable = max(0, len(body)-space)
 	from := min(m.scroll, m.scrollable)
 	if cursor >= 0 {
@@ -172,12 +170,19 @@ func (m *model) drawPopup(lines []string) []string {
 	if v != nil {
 		from = v.show(space)
 	}
+	if m.popup == filePopup {
+		m.view.show(space)
+		from = 0
+	}
 	visible := body[from:min(len(body), from+space)]
 	if len(body) > space {
 		f.right = fg(t.subtle).Render(fmt.Sprintf("%d-%d of %d", from+1, from+len(visible), len(body)))
 	}
+	if m.popup == filePopup {
+		visible, f.right = m.view.draw(m), fg(t.subtle).Render(m.view.position())
+	}
 	height := len(head) + space + len(foot) + 2
-	x, y := max(0, (m.width-wide)/2), max(0, (len(lines)-height)/2)
+	x, y := max(0, (m.width-wide)/2), max(0, (len(lines)-1-height)/2)
 	if m.popup == confirmPopup {
 		foot[0], foot[1] = "", m.confirmButtons(x+1, y+height-2, wide-2)
 	}
@@ -187,6 +192,9 @@ func (m *model) drawPopup(lines []string) []string {
 	if v != nil {
 		head[0] = m.filterLine(v, x+1, y+1, wide-2)
 		visible = m.treeLines(v, x+1, y+1+len(head), wide-2, space)
+	}
+	if m.popup == filePopup {
+		head[0] = m.view.head(m, x+1, y+1, wide-2)
 	}
 	if click != nil {
 		for i := range visible {
@@ -499,6 +507,13 @@ func (m *model) helpLines() []string {
 		{"0  r", "back to the newest values, read again"},
 		{"↑↓  n p", "next or previous series"},
 		{"y  x", "copy the values as CSV, menu"},
+	}...)
+	if m.helpOver == filePopup {
+		help = append(slices.Clone(fileHelp), help...) // what is asked for comes first
+	} else {
+		help = append(help, fileHelp...)
+	}
+	help = append(help, [][2]string{
 		{"", "JSON"},
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
 		{"-  +", "hide the property, show only this one"},

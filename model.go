@@ -106,9 +106,11 @@ type model struct {
 	scroll     int
 	scrollable int // number of lines which don't fit, set by View
 
-	details map[detailKey]*detail
-	open    *openPage
-	chart   *chartView // over the page, if it is of its series
+	details  map[detailKey]*detail
+	open     *openPage
+	view     *viewer    // of the file
+	helpOver popup      // the help is over this one
+	chart    *chartView // over the page, if it is of its series
 	// one update is waited for or read at a time
 	liveWaiting, liveBusy bool
 	item                  Item
@@ -431,7 +433,7 @@ func (m *model) key(key, text string) tea.Cmd {
 	case resultPopup:
 		return m.resultKey(key)
 	case filePopup:
-		return m.fileKey(key)
+		return m.fileKey(key, text)
 	case itemPopup:
 		m.notice = ""
 		if cmd, ok := m.treeKey(m.openTree(), key, text); ok {
@@ -443,7 +445,7 @@ func (m *model) key(key, text string) tea.Cmd {
 		return nil
 	case helpPopup:
 		if !m.scrollKey(key) {
-			m.popup = noPopup
+			m.popup, m.helpOver = m.helpOver, noPopup
 		}
 		return nil
 	}
@@ -511,6 +513,8 @@ func (m *model) paste(text string) tea.Cmd {
 		if v := m.openTree(); v.typing {
 			m.treeKey(v, "", text)
 		}
+	case m.popup == filePopup && m.view.prompt != 0:
+		m.view.key("", text)
 	case m.popup != noPopup:
 	case m.focus == onPage && m.open.typing:
 		m.open.setFilter(m.open.search+text, m.open.kind)
@@ -1158,6 +1162,8 @@ func (m *model) wheel(button tea.MouseButton) {
 	case m.popup == rowsPopup:
 		m.picker.move(one)
 	case m.popup == formPopup:
+	case m.popup == filePopup:
+		m.view.move(by)
 	case m.popup == itemPopup:
 		m.openTree().move(by)
 	case m.popup != noPopup:
