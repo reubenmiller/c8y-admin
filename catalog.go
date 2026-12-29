@@ -43,6 +43,8 @@ const (
 	certificatesList
 	featuresList
 	auditList
+	usageList
+	usageByTenantList
 
 	servicesList
 	permissionsList
@@ -57,7 +59,7 @@ var areas = []struct {
 	{"Devices", []list{devicesList, deviceGroupsList, smartGroupsList, alarmsList, eventsList, operationsList, bulkOperationsList, registrationList, servicesList}},
 	{"Repository", []list{softwareList, softwareVersionsList, firmwareList, firmwareVersionsList, configurationList, profilesList, filesList}},
 	{"Users", []list{usersList, deviceUsersList, rolesList, permissionsList}},
-	{"Tenant", []list{applicationsList, tenantsList, optionsList, retentionList, certificatesList, featuresList, auditList}},
+	{"Tenant", []list{applicationsList, tenantsList, optionsList, retentionList, certificatesList, featuresList, auditList, usageList, usageByTenantList}},
 }
 
 func (l list) area() int {
@@ -90,6 +92,8 @@ type listSpec struct {
 	row    func(doc gjson.Result) Row
 	// tree shows the rows below the value of their first cell
 	tree bool
+	// right is the first column with numbers, which are at the right end. 0 is none
+	right int
 	// edits is the command which changes the JSON of a row
 	edits string
 }
@@ -311,6 +315,10 @@ var specs = map[list]*listSpec{
 			}
 			return Row{Title: title, State: strings.ToLower(text(doc, "severity")), Time: at, Cells: []string{text(doc, "user"), text(doc, "type"), ""}}
 		}},
+	usageList: {arg: "usage", title: "Usage", noun: "period", cols: []string{"Day", "Requests", "From devices", "Devices", "Storage", "Written"},
+		filter: []formField{periodField}, right: 1, row: usageRow},
+	usageByTenantList: {arg: "usage-by-tenant", title: "Usage by tenant", noun: "tenant", cols: []string{"Tenant", "Company", "Requests", "Devices", "Storage", "Written"},
+		filter: []formField{periodField}, right: 2, row: tenantUsageRow},
 }
 
 // drill are lists which are only useful for one device or package, so they are opened from there

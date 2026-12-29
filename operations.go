@@ -111,20 +111,23 @@ func (m *model) operationMenu() []menuItem {
 			return nil
 		}),
 		item("Apply a device profile", "c8y_DeviceProfile", func() tea.Cmd {
-			return m.pickRows("Choose the device profile", profilesList, nil, false, "", func(rows []Row) tea.Cmd {
-				profile := gjson.GetBytes(rows[0].Doc, "c8y_DeviceProfile")
-				if !profile.Exists() {
-					return m.notify(noticeError, rows[0].Title+" is empty")
-				}
-				label := "Apply the profile " + rows[0].Title
-				return m.sendTo(label, []field{{"description", marshal(label)}, {"profileId", marshal(rows[0].ID)}, {"profileName", marshal(rows[0].Title)},
-					{"c8y_DeviceProfile", json.RawMessage(profile.Raw)}})
-			})
+			return m.pickRows("Choose the device profile", profilesList, nil, false, "", func(rows []Row) tea.Cmd { return m.applyProfile(rows[0]) })
 		}),
 		item("Your own JSON", "", func() tea.Cmd {
 			text := []byte("{\n  \"description\": \"\",\n  \"c8y_Example\": {}\n}\n")
 			return m.openEditor(draft{list: devicesList, operation: true, target: target, before: text, text: text})
 		}))
+}
+
+// applyProfile sends a device profile to the targets
+func (m *model) applyProfile(row Row) tea.Cmd {
+	profile := gjson.GetBytes(row.Doc, "c8y_DeviceProfile")
+	if !profile.Exists() {
+		return m.notify(noticeError, row.Title+" is empty")
+	}
+	label := "Apply the profile " + row.Title
+	return m.sendTo(label, []field{{"description", marshal(label)}, {"profileId", marshal(row.ID)}, {"profileName", marshal(row.Title)},
+		{"c8y_DeviceProfile", json.RawMessage(profile.Raw)}})
 }
 
 // removeSoftware shows what is installed on the devices. A device only gets what it has

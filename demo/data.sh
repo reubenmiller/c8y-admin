@@ -14,6 +14,25 @@ rows 80 3 | quiet c8y events create --device - --template \
 rows 90 1 | quiet c8y operations create --device - --template \
     "local ops = [{description: 'Restart device', c8y_Restart: {}}, {description: 'Shell command: df -h', c8y_Command: {text: 'df -h'}}, {description: 'Update the configuration', c8y_DownloadConfigFile: {type: 'tedge.toml', url: 'https://example.com/tedge.toml'}}]; ops[input.value.d % 3] + {deviceName: input.value.name}" &
 
+# external IDs of the first devices
+awk -F, 'NR <= 20 { print $6, NR }' "$WORK/joined.csv" | while read -r id n; do
+    c8y identity create --device "$id" --type c8y_Serial --name "$(printf 'SN-%05d' "$n")" --force </dev/null >/dev/null
+done &
+
+# child devices in three levels below Gateway 204. It is left out if there are fewer devices
+idOf() { awk -F, -v n="$1" '$1 == n { print $6 }' "$WORK/joined.csv"; }
+while IFS=, read -r parent child; do
+    p="$(idOf "$parent")" c="$(idOf "$child")"
+    [ -z "$p" ] || [ -z "$c" ] || c8y devices children assign --id "$p" --childType device --child "$c" --force </dev/null >/dev/null
+done <<LIST &
+Gateway 204,Pump 206
+Gateway 204,Valve 207
+Gateway 204,Gateway 209
+Gateway 209,Pump 211
+Gateway 209,Valve 212
+Valve 212,Chiller 215
+LIST
+
 # services of the first devices
 awk -F, 'NR <= 12 { print $6 }' "$WORK/joined.csv" | while read -r id; do
     for name in tedge-agent tedge-mapper-c8y mosquitto collectd; do
@@ -71,6 +90,7 @@ LIST
         c8y configuration create --name "$name" --configurationType tedge.toml --deviceType demo_Pump --url "https://example.com/config.toml" --force </dev/null >/dev/null
     done
     c8y inventory create --data '{"name":"Standard pump","type":"c8y_Profile","c8y_Filter":{"type":"demo_Pump"},"c8y_DeviceProfile":{"firmware":{"name":"demo-os","version":"4.3.0","url":"https://packages.example.com/demo-os-4.3.0.img"},"software":[{"name":"nano","version":"8.1","action":"install","url":" "}]}}' --force </dev/null >/dev/null
+    c8y inventory create --data '{"name":"Gateway line","type":"c8y_Profile","c8y_Filter":{"type":"demo_Gateway"},"c8y_DeviceProfile":{"firmware":{"name":"demo-os","version":"5.0.0","url":"https://packages.example.com/demo-os-5.0.0.img"},"software":[{"name":"mosquitto","version":"2.0.20","softwareType":"apt","action":"install","url":"https://packages.example.com/mosquitto-2.0.20.deb"}],"configuration":[{"name":"Line 1","type":"tedge.toml","url":"https://example.com/config.toml"}]}}' --force </dev/null >/dev/null
     printf 'hello' >"$WORK/notes.txt"
     c8y binaries create --file "$WORK/notes.txt" --force </dev/null >/dev/null
     c8y smartgroups create --name "All pumps" --query "type eq 'demo_Pump'" --force </dev/null >/dev/null

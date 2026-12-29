@@ -5,7 +5,7 @@
 // It waits before each request, as the answers of the fake server are much faster than the ones
 // of a tenant. It also stores which tenant has which application, as the fake server does not,
 // and simulates the devices: see agent.go,
-// names.go and search.go.
+// names.go and search.go. It also makes up the usage statistics: see usage.go.
 package main
 
 import (
@@ -49,6 +49,9 @@ func main() {
 	subs := &subscriptions{target: target.String(), self: self, apps: map[string][]app{}}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	mux := http.NewServeMux()
+	statistics := usage(devices)
+	mux.Handle("GET /tenant/statistics", statistics)
+	mux.Handle("GET /tenant/statistics/", statistics)
 	mux.HandleFunc("GET /tenant/tenants/{tenant}/applications", subs.list)
 	mux.HandleFunc("POST /tenant/tenants/{tenant}/applications", subs.add)
 	mux.HandleFunc("DELETE /tenant/tenants/{tenant}/applications/{app}", subs.remove)

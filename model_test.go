@@ -54,6 +54,10 @@ func (b *fakeBackend) Find(q Query) ([]Row, bool, error) {
 	if b.noFind != nil {
 		return nil, false, b.noFind
 	}
+	if q.List.isUsage() {
+		rows, err := usageRows(b.Read, q, time.Date(2026, 12, 28, 10, 30, 0, 0, time.UTC))
+		return rows, false, err
+	}
 	var rows []Row
 	if q.List.grid() {
 		for _, id := range slices.Sorted(maps.Keys(b.lists[q.List])) {

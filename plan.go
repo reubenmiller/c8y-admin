@@ -47,7 +47,9 @@ type Command struct {
 	Facts [][2]string      // names and values which are shown in the dialog
 	Warn  string           // is shown in the dialog
 	Note  string           // the same, but nothing to worry about
-	Back  []Command        // takes it back. Empty if that is not possible
+	// Changes are devices whose page changes too, e.g. the parent of a child device
+	Changes []string
+	Back    []Command // takes it back. Empty if that is not possible
 	// Want is true if the JSON of a row is as it should be. It is only used after an error, as
 	// c8y does not say which of the rows failed
 	Want func(doc []byte, exists bool) bool
@@ -66,9 +68,6 @@ func (c Command) input(row Row) string {
 // userWorkers is used for updates of many users. Changes of groups run one after the other, as
 // it is not known how a tenant handles several changes of one group at the same time
 const userWorkers = 5
-
-var editCommands = map[list]string{usersList: "users", deviceUsersList: "users", tenantsList: "tenants",
-	devicesList: "inventory", deviceGroupsList: "inventory"}
 
 // Args returns the arguments for c8y. The user confirms the commands on the screen, so
 // --force turns off the second question
@@ -98,7 +97,7 @@ func (c Command) Args() []string {
 		return append(args, "--force")
 	case editDoc:
 		// --template would change large numbers, as it calculates with floats
-		return []string{editCommands[c.List], "update", "--id", list, "--data", string(object(c.Body)), "--force"}
+		return []string{c.List.spec().edits, "update", "--id", list, "--data", string(object(c.Body)), "--force"}
 	case sendOperation:
 		return []string{"operations", "create", "--device", list, "--data", string(object(c.Body)), "--output", "json", "--compact", "--force"}
 	case enableUser, disableUser:

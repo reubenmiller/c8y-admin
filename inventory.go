@@ -151,6 +151,10 @@ type Activity struct {
 func (b *tenantBackend) Find(q Query) ([]Row, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
+	if q.List.isUsage() {
+		rows, err := usageRows(func(path string, params url.Values) ([]byte, error) { return b.get(ctx, path, params) }, q, time.Now())
+		return rows, false, err
+	}
 	if q.List.grid() {
 		path, params := q.request(b.ext.Tenant, time.Now())
 		if q.List == auditList && b.auditForward.Load() {
@@ -414,7 +418,7 @@ func operationFragment(doc []byte) string {
 	gjson.ParseBytes(doc).ForEach(func(key, _ gjson.Result) bool {
 		switch key.String() {
 		case "id", "self", "deviceId", "deviceName", "agentId", "status", "creationTime", "lastUpdated",
-			"description", "failureReason", "bulkOperationId", "deviceExternalIDs", "delivery":
+			"description", "failureReason", "bulkOperationId", "deviceExternalIDs", "delivery", "profileId", "profileName":
 			return true
 		}
 		name = key.String()
