@@ -447,6 +447,9 @@ func (m *model) gridNames(p *page, widths []int, width int) string {
 		if i > 0 {
 			line += "  "
 		}
+		if right := p.list.spec().right; right > 0 && i >= right {
+			name = alignRight(name, widths[i])
+		}
 		line += pad(name, widths[i])
 	}
 	return fg(m.theme.subtle).Render(pad(line, width))
@@ -500,6 +503,9 @@ func (m *model) gridRow(p *page, i int, widths []int, words []string, width int)
 		}
 		if n == len(row.Cells)-1 && !row.Time.IsZero() {
 			value = m.ago(row.Time)
+		}
+		if right := p.list.spec().right; right > 0 && n+1 >= right {
+			value = alignRight(value, widths[n+1])
 		}
 		line += base.Render("  ") + cell(value, widths[n+1], look)
 	}

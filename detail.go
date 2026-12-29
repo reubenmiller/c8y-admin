@@ -387,6 +387,7 @@ func (m *model) pageKey(key, text string) tea.Cmd {
 	case "esc", "backspace":
 		if o.back != nil {
 			m.open = o.back
+			m.outdated(m.open.key.list, m.open.key.id) // something can have changed meanwhile
 			return nil
 		}
 		m.focus, m.open = onList, nil

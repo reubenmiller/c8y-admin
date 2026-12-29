@@ -237,6 +237,9 @@ func (m *model) commandDone(msg doneMsg) tea.Cmd {
 		for _, row := range cmd.Rows {
 			m.outdated(j.list, row.ID)
 		}
+		for _, id := range cmd.Changes {
+			m.outdated(devicesList, id)
+		}
 	}
 	if j.commands[0].Kind == editDoc {
 		id, backend := j.commands[0].Rows[0].ID, m.backend

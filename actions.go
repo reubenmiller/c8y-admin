@@ -307,7 +307,13 @@ func actionsOf(l list) []action {
 		add(action{key: "n", label: "New configuration", kind: forNone, do: newConfiguration}, editAction(l, "e"),
 			remove(l, []string{"configuration", "delete", "--id", placeholder}, ""))
 	case profilesList:
-		add(editAction(l, "e"), remove(l, []string{"deviceprofiles", "delete", "--id", placeholder}, ""))
+		add(action{key: "n", label: "New profile", kind: forNone, do: newProfile},
+			action{key: "p", label: "Send to devices", kind: forOne, do: sendProfile},
+			action{key: "+", label: "Add software", kind: forOne, do: addSoftwareToProfile},
+			action{key: "-", label: "Remove an entry", kind: forOne, do: removeFromProfile},
+			action{label: "Set the firmware", kind: forOne, quiet: true, do: setProfileFirmware},
+			action{label: "Add a configuration", kind: forOne, quiet: true, do: addConfigurationToProfile},
+			editAction(l, "e"), remove(l, []string{"deviceprofiles", "delete", "--id", placeholder}, ""))
 	case filesList:
 		add(action{key: "n", label: "Upload a file", kind: forNone, do: func(m *model, _ []Row) tea.Cmd {
 			m.ask(form{title: "Upload a file", fields: []formField{{name: "file", label: "File", needed: true, hint: "path on this computer", check: isFile}},

@@ -21,7 +21,10 @@ func (m *model) sectionName(s section, d *detail) string {
 		if d == nil || !d.loaded {
 			return name
 		}
-		if len(items) == activitySize {
+		if s == childrenSection && len(items) > 0 && items[0].Value == moreChildren {
+			return fmt.Sprintf("%s %d+", name, len(items))
+		}
+		if len(items) == activitySize && s != childrenSection && s != identitySection {
 			return fmt.Sprintf("%s %d+", name, len(items))
 		}
 		return fmt.Sprintf("%s %d", name, len(items))
@@ -60,7 +63,7 @@ func (m *model) pageFrame() []string {
 	t, o := m.theme, m.open
 	d := m.details[o.key]
 	inner, top := m.width-2, m.headLines()+1
-	f := frame{color: t.accent, title: bold.Render(o.row.Title)}
+	f := frame{color: t.accent, title: bold.Render(o.path(inner - 24))}
 	if m.popup != noPopup {
 		f.color = t.border
 	}
@@ -451,6 +454,7 @@ func (m *model) overview(row Row, d *detail, width, items int) []string {
 		groups = append(groups, clean(parent.String()))
 	}
 	add("Groups", strings.Join(groups, ", "))
+	add("Parent", get("deviceParents.references.0.managedObject.name")) // the direct one comes first
 	if d == nil || !d.loaded || (d.activity.Alarms == nil && d.activity.Operations == nil) {
 		return lines
 	}
@@ -751,6 +755,9 @@ func stateText(state string) string { return strings.ToLower(strings.ReplaceAll(
 // gridOverview has the values of a row, first the ones of the columns
 func (m *model) gridOverview(l list, row Row, width int) []string {
 	t, spec := m.theme, l.spec()
+	if l.isUsage() {
+		return m.usageOverview(l, row, width)
+	}
 	var lines []string
 	wide := 12
 	if width > 50 {
@@ -789,6 +796,20 @@ func (m *model) gridOverview(l list, row Row, width int) []string {
 	}
 	names := map[string]string{"creationTime": "Created", "lastUpdated": "Updated", "owner": "Owner", "type": "Type", "count": "Count", "contextPath": "Path", "key": "Key", "creationRamp": "Ramp", "description": "Description", "status": "Status",
 		"firstOccurrenceTime": "First seen", "deviceId": "Device ID", "bulkOperationId": "Bulk operation"}
+	if l == profilesList {
+		last := ""
+		entries := profileEntries(row.Doc)
+		for _, e := range entries {
+			label := ""
+			if e.kind != last {
+				label, last = map[string]string{"firmware": "Firmware", "software": "Software", "configuration": "Config"}[e.kind], e.kind
+			}
+			add(label, e.text())
+		}
+		if len(entries) == 0 {
+			add("Installs", "nothing yet")
+		}
+	}
 	if !row.Time.IsZero() {
 		add(spec.cols[len(spec.cols)-1], row.Time.Local().Format("2006-01-02 15:04")+"  "+m.ago(row.Time))
 	}
