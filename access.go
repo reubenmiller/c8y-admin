@@ -124,7 +124,7 @@ func (m *model) accessMenu(selected *Item) []menuItem {
 	var items []menuItem
 	if item.Kind == passthrough {
 		items = []menuItem{{key: "enter", label: "Connect with SSH", short: "connect", do: func() tea.Cmd { return m.ssh(device, item, "") }},
-			{key: "u", label: "Connect as another user", do: func() tea.Cmd { return m.askUser(device, item) }}}
+			{key: "U", label: "Connect as another user", do: func() tea.Cmd { return m.askUser(device, item) }}}
 	} else {
 		items = []menuItem{{key: "enter", label: "Open in the browser", short: "open", reads: true, do: func() tea.Cmd { return m.openAccess(device) }}}
 	}

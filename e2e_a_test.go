@@ -134,7 +134,7 @@ func TestE2EFailedSSH(t *testing.T) {
 	term.snap("a6-ssh-failed")
 	term.send("\r")
 	term.wait("The SSH connection failed", "192.0.2.20:5900")
-	term.send("u")
+	term.send("U")
 	term.wait("Connect to Pump 001")
 	term.esc()
 	term.waitGone("Connect to Pump 001")

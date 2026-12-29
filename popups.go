@@ -483,7 +483,7 @@ func (m *model) helpLines() []string {
 		{"g  e", "configuration: get it from the device, edit and send"},
 		{"p  i", "configuration: send one of the repository, or a file"},
 		{"g  t  w", "logs: get one, get it again, save it to a file"},
-		{"n  D  u", "remote access: new passthrough, delete, connect as a user"},
+		{"n  D  U", "remote access: new passthrough, delete, connect as a user"},
 		{"p  w", "events: show or save the file"},
 		{"", "JSON"},
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},

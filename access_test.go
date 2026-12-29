@@ -46,7 +46,7 @@ func TestRemoteAccessOfADevice(t *testing.T) {
 
 func TestConnectWithSSH(t *testing.T) {
 	b, m, connected := startAccess(t, "dev", accessConfigs)
-	press(m, "enter u")
+	press(m, "enter U")
 	wantText(t, m, "Connect to Pump 1", "admin")
 	typeText(m, "root")
 	press(m, "enter")
