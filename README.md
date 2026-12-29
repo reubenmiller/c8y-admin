@@ -91,7 +91,7 @@ Without a selection, the row at the cursor is used. The most important keys of a
 | Tenants | `g` applications |
 | Options | a tree by category. Enter, `h` and `l` fold and unfold a category, `z` all of them. An action on a category is for all options in it |
 
-On the page of a device, `tab` or `1` to `9` go to another part, enter shows a whole entry, and `L` opens the part as a list where you can select.
+On the page of a device, `tab` or `1` to `0` go to another part, `v` opens the JSON, enter shows a whole entry, and `L` opens the part as a list where you can select.
 
 - The operations of a device are always at the bottom of its page, and new ones appear by themselves. `O` hides them. A terminal with less than 20 lines has no space for them.
 - In the software, `/` filters by name, version and type. `f` goes to the next type, and `F` to the one before. You can also click on a type. Escape removes the filter.

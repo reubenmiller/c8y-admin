@@ -1015,10 +1015,11 @@ func (m *model) keyLine(y int) string {
 		if m.open.section == softwareSection {
 			keys = append(keys, "/", "filter")
 		}
-		if m.open.section == configurationSection && len(m.pageItems()) > 0 {
-			keys = append(keys, "enter", "show")
-			if m.session.canUpdate() {
-				keys = append(keys, "g", "get", "e", "edit", "p", "send another")
+		if _, entries := m.sectionMenu(); len(entries) > 0 {
+			for _, entry := range entries {
+				if entry.short != "" && entry.key != "" {
+					keys = append(keys, entry.key, entry.short)
+				}
 			}
 			keys = append(keys, "x", "actions")
 			last = []string{"esc", "back", "?", "help"}

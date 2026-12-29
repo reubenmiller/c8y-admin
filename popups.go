@@ -472,7 +472,7 @@ func (m *model) helpLines() []string {
 		{"u", "undo the last change"},
 		{"c", "changes, errors and commands"},
 		{"", "Page of a device"},
-		{"tab  1 to 9", "sections"},
+		{"tab  1 to 0", "sections. v is the JSON"},
 		{"L", "the section as a list, to select several"},
 		{"O", "show or hide the operations at the bottom"},
 		{"/  f", "software: filter, next type"},

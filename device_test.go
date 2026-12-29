@@ -156,7 +156,7 @@ func TestKeysWaitForTheSearch(t *testing.T) {
 	_ = send(m, "/")
 	_ = send(m, "v")
 	search = send(m, "enter")
-	for _, key := range []string{"enter", "9", "/", "q", "1"} {
+	for _, key := range []string{"enter", "v", "/", "q", "1"} {
 		_ = send(m, key)
 	}
 	drain(m, search)
@@ -187,12 +187,12 @@ func TestDevicePage(t *testing.T) {
 			Doc: []byte(`{"id":"2","c8y_Command":{"text":"ls","result":"one\ntwo\u001b[2J\n"}}`)}},
 	}
 	press(m, "enter")
-	wantText(t, m, "╭─ Pump 1", "Overview", "Alarms 1", "Operations 1", "Too hot", "5 min ago", "$ ls")
+	wantText(t, m, "╭─ Pump 1", "Overview", "Alarms 1", "Ops 1", "Too hot", "5 min ago", "$ ls")
 	press(m, "tab enter")
 	wantText(t, m, `text: "Too hot"`)
 	press(m, "esc tab enter")
 	wantText(t, m, "Output", "    one", "    two")
-	press(m, "esc 9 end")
+	press(m, "esc v end")
 	wantText(t, m, `big: 12345678901234567`)
 	press(m, "esc")
 	wantText(t, m, "╭─ Devices")
@@ -393,7 +393,7 @@ func TestReadOnlyDevices(t *testing.T) {
 		wantText(t, m, "Read-only session (mode prod)")
 		press(m, "esc")
 	}
-	press(m, "enter 9")
+	press(m, "enter v")
 	wantText(t, m, `name: "Pump 1"`)
 	wantRan(t, b)
 }

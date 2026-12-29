@@ -180,7 +180,17 @@ func TestSectionsFitInASmallTerminal(t *testing.T) {
 	b.activity.Operations = slices.Repeat([]Item{{ID: "1", Title: "x"}}, 50)
 	press(m, "enter")
 	m.width, m.height = 80, 24
-	wantText(t, m, "Overview", "Ops", "Measure", "Software", "Services", "JSON")
+	wantText(t, m, "Overview", "Ops", "Measure", "Software", "Services", "›")
+	press(m, "v")
+	wantText(t, m, "‹", "Access", "Children", "IDs", "JSON")
+	lacksText(t, m, "Overview", "JSON ›", "JSON  ›")
+	for range m.open.sections() { // the open one is always there
+		press(m, "tab")
+		line := screenText(m)
+		if name := m.sectionName(m.open.section, nil)[:3]; m.open.section != accessSection && m.open.section != identitySection && m.open.section != operationsSection && !strings.Contains(strings.Split(line, "\n")[3], name) {
+			t.Errorf("%s is not in %s", name, strings.Split(line, "\n")[3])
+		}
+	}
 }
 
 // What was unclear in the screenshots of a real tenant

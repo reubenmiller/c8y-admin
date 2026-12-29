@@ -41,6 +41,74 @@ func (m *model) tableNames(width int, cells ...cell) string {
 	return m.tableLine(false, width, cells...)
 }
 
+// ---- sections with an own request ----
+
+// sectionSpec describes a section which has an own request, lines and actions
+type sectionSpec struct {
+	empty string // is shown if there are no items
+	// read gets the id and the JSON of the device
+	read func(b Backend, device string, doc []byte) ([]Item, error)
+	// line draws an item, or the names of the columns if there is no item
+	line func(m *model, item *Item, cursor bool, width int) string
+	// menu has the actions for the item at the cursor. There can be none, e.g. to add the first one
+	menu func(m *model, item *Item) []menuItem
+	slow bool // only read again after a change, not regularly
+}
+
+func (s section) spec() sectionSpec {
+	switch s {
+	case configurationSection:
+		return sectionSpec{empty: "The device does not list its configurations (c8y_SupportedConfigurations)",
+			read: readConfigurations, line: (*model).configLine, menu: (*model).configMenu, slow: true}
+	case logsSection:
+		return logsSpec()
+	case accessSection:
+		return accessSpec()
+	case childrenSection:
+		return childrenSpec()
+	case identitySection:
+		return identitySpec()
+	}
+	return sectionSpec{}
+}
+
+func (m *model) sectionEntries() (title string, entries []menuItem) {
+	spec := m.open.section.spec()
+	if spec.menu == nil {
+		return "", nil
+	}
+	if items := m.pageItems(); m.open.cursor < len(items) {
+		return items[m.open.cursor].Title, spec.menu(m, &items[m.open.cursor])
+	}
+	return m.sectionName(m.open.section, nil), spec.menu(m, nil)
+}
+
+func (e menuItem) action() action { return action{reads: e.reads, deletes: e.deletes} }
+
+// sectionMenu has the actions which are possible in this mode
+func (m *model) sectionMenu() (title string, entries []menuItem) {
+	title, entries = m.sectionEntries()
+	return title, slices.DeleteFunc(entries, func(e menuItem) bool { return !m.canDo(e.action()) })
+}
+
+// sectionKey returns false if the key is not for the section
+func (m *model) sectionKey(key string) (tea.Cmd, bool) {
+	_, entries := m.sectionEntries()
+	for _, entry := range entries {
+		switch {
+		case entry.key != key:
+			continue
+		case !m.canDo(entry.action()):
+			return m.allowed(entry.action()), true
+		case !entry.reads && m.anyBusy(devicesList, []Row{m.open.row}):
+			return m.notify(noticeInfo, "This is still being changed"), true
+		}
+		return entry.do(), true
+	}
+	// never delete the device if the key was for the line
+	return nil, key == "D" && m.open.section.spec().menu != nil
+}
+
 // headRows is the number of lines between the names of the sections and the items
 func (m *model) headRows() int {
 	if m.focus == onPage && m.open.section == softwareSection {
@@ -63,9 +131,9 @@ func (m *model) sectionHead(y, width int) []string {
 		if some {
 			names = m.eventLine(Item{Title: "Event", Kind: "Type", Value: "Data"}, false, width, "Time")
 		}
-	case configurationSection:
-		if some {
-			names = m.configLine(nil, false, width)
+	default:
+		if line := m.open.section.spec().line; some && line != nil {
+			names = line(m, nil, false, width)
 		}
 	}
 	return []string{names}

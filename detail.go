@@ -49,6 +49,10 @@ const (
 	softwareSection
 	configurationSection
 	servicesSection
+	logsSection
+	accessSection
+	childrenSection
+	identitySection
 	jsonSection
 )
 
@@ -63,6 +67,7 @@ type openPage struct {
 	// the filter of the software
 	search, kind string
 	typing       bool
+	back         *openPage // the page from which this one was opened, e.g. of the parent device
 }
 
 type (
@@ -88,7 +93,8 @@ type (
 
 func (o *openPage) sections() []section {
 	if o.key.list == devicesList {
-		return []section{overviewSection, alarmsSection, operationsSection, eventsSection, measurementsSection, softwareSection, configurationSection, servicesSection, jsonSection}
+		return []section{overviewSection, alarmsSection, operationsSection, eventsSection, measurementsSection, softwareSection, configurationSection, servicesSection,
+			logsSection, accessSection, childrenSection, identitySection, jsonSection}
 	}
 	if o.key.list.grid() {
 		return []section{overviewSection, jsonSection}
@@ -113,14 +119,15 @@ func (m *model) readPart() tea.Cmd {
 	}
 	key, s := m.open.key, m.open.section
 	d := m.details[key]
-	if d == nil || !slices.Contains([]section{eventsSection, measurementsSection, configurationSection, servicesSection}, s) {
+	spec := s.spec()
+	if d == nil || (spec.read == nil && !slices.Contains([]section{eventsSection, measurementsSection, servicesSection}, s)) {
 		return nil
 	}
 	if p := d.parts[s]; p != nil && (p.loading || (p.loaded && !p.old)) {
 		return nil
 	}
-	if s == configurationSection && (!d.loaded || d.loading) {
-		return nil // the JSON of the device says what it has
+	if spec.read != nil && (!d.loaded || d.loading) {
+		return nil // the JSON of the device can say what it has
 	}
 	if d.parts == nil {
 		d.parts = map[section]*sectionPart{}
@@ -137,9 +144,8 @@ func (m *model) readPart() tea.Cmd {
 			msg.items, msg.err = seriesItems(docs), err
 			return msg
 		}
-		if s == configurationSection {
-			events, err := backend.Configurations(key.id, configTypes(doc))
-			msg.items, msg.err = configItems(doc, events), err
+		if spec.read != nil {
+			msg.items, msg.err = spec.read(backend, key.id, doc)
 			return msg
 		}
 		l := sectionLists[s]
@@ -160,7 +166,27 @@ func (m *model) readPart() tea.Cmd {
 func (m *model) partRead(msg partMsg) {
 	if d := m.details[msg.key]; d != nil && d.parts != nil {
 		old := d.parts[msg.section] != nil && d.parts[msg.section].old // changed while it was read
-		d.parts[msg.section] = &sectionPart{items: msg.items, err: msg.err, loaded: true, old: old}
+		m.keepItem(func() {
+			d.parts[msg.section] = &sectionPart{items: msg.items, err: msg.err, loaded: true, old: old}
+		})
+	}
+}
+
+// keepItem leaves the cursor on the same item while the items change, so that a key is not for
+// another one
+func (m *model) keepItem(change func()) {
+	id := ""
+	if m.focus == onPage {
+		if items := m.pageItems(); m.open.cursor < len(items) {
+			id = items[m.open.cursor].ID
+		}
+	}
+	change()
+	if id == "" {
+		return
+	}
+	if i := slices.IndexFunc(m.pageItems(), func(item Item) bool { return item.ID == id }); i >= 0 {
+		m.open.cursor = i
 	}
 }
 
@@ -179,12 +205,16 @@ func (m *model) readAgain(msg refreshMsg) {
 	if msg.id != m.refresh || m.focus != onPage || m.open.key != msg.key {
 		return
 	}
-	// this needs a request for each file, and only changes after an operation. Such a change can be
-	// known already, but not read yet
-	p := m.details[msg.key].parts[configurationSection]
-	old := p != nil && p.old
+	// some parts only change after an operation or command. Such a change can be known already, but
+	// not read yet
+	keep := map[*sectionPart]bool{}
+	for s, p := range m.details[msg.key].parts {
+		if s.spec().slow {
+			keep[p] = p.old
+		}
+	}
 	m.outdated(msg.key.list, msg.key.id)
-	if p != nil {
+	for p, old := range keep {
 		p.old = old
 	}
 }
@@ -270,6 +300,21 @@ func (m *model) detailRead(msg detailMsg) tea.Cmd {
 	if d == nil {
 		return nil
 	}
+	m.keepItem(func() { m.setDetail(d, msg) })
+	if m.focus != onPage || m.open.key != msg.key || msg.key.list != devicesList || m.refreshTime == 0 {
+		return nil
+	}
+	// follow new operations. A device which is offline can have old ones for days
+	wait := 6 * m.refreshTime
+	if slices.ContainsFunc(d.activity.Operations, func(i Item) bool { return !(sent{item: i}).finished() && m.now().Sub(i.Time) < followTime }) {
+		wait = m.refreshTime
+	}
+	m.refresh++
+	id := m.refresh
+	return tea.Tick(wait, func(time.Time) tea.Msg { return refreshMsg{msg.key, id} })
+}
+
+func (m *model) setDetail(d *detail, msg detailMsg) {
 	d.loading, d.loaded, d.err = false, true, msg.err
 	if msg.doc != nil {
 		if d.root == nil || !bytes.Equal(d.doc, msg.doc) {
@@ -286,17 +331,6 @@ func (m *model) detailRead(msg detailMsg) tea.Cmd {
 		}
 	}
 	d.activity = msg.activity
-	if m.focus != onPage || m.open.key != msg.key || msg.key.list != devicesList || m.refreshTime == 0 {
-		return nil
-	}
-	// follow new operations. A device which is offline can have old ones for days
-	wait := 6 * m.refreshTime
-	if slices.ContainsFunc(d.activity.Operations, func(i Item) bool { return !(sent{item: i}).finished() && m.now().Sub(i.Time) < followTime }) {
-		wait = m.refreshTime
-	}
-	m.refresh++
-	id := m.refresh
-	return tea.Tick(wait, func(time.Time) tea.Msg { return refreshMsg{msg.key, id} })
 }
 
 func softwareItems(doc []byte) []Item {
@@ -342,10 +376,8 @@ func (m *model) pageKey(key, text string) tea.Cmd {
 			return cmd
 		}
 	}
-	if o.section == configurationSection {
-		if cmd, ok := m.configKey(key); ok {
-			return cmd
-		}
+	if cmd, ok := m.sectionKey(key); ok {
+		return cmd
 	}
 	sections := o.sections()
 	at := slices.Index(sections, o.section)
@@ -353,6 +385,10 @@ func (m *model) pageKey(key, text string) tea.Cmd {
 	case "O":
 		m.hideOperations = !m.hideOperations
 	case "esc", "backspace":
+		if o.back != nil {
+			m.open = o.back
+			return nil
+		}
 		m.focus, m.open = onList, nil
 	case "q":
 		return m.quit()
@@ -366,8 +402,8 @@ func (m *model) pageKey(key, text string) tea.Cmd {
 		m.goTo(sections[(at+1)%len(sections)])
 	case "shift+tab", "left":
 		m.goTo(sections[(at+len(sections)-1)%len(sections)])
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		if i := int(key[0] - '1'); i < len(sections) {
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
+		if i := (int(key[0]-'0') + 9) % 10; i < len(sections) {
 			m.goTo(sections[i])
 		}
 	case "v":
@@ -387,8 +423,8 @@ func (m *model) pageKey(key, text string) tea.Cmd {
 	case ":":
 		m.listMenu()
 	case "x":
-		if items := m.pageItems(); o.section == configurationSection && o.cursor < len(items) {
-			m.openMenu(items[o.cursor].Title, m.configMenu(items[o.cursor]))
+		if title, entries := m.sectionMenu(); len(entries) > 0 {
+			m.openMenu(title, entries)
 			return nil
 		}
 		return m.actionMenu(m.pageTarget())

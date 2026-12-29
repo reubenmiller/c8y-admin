@@ -14,6 +14,7 @@ import (
 	"github.com/reubenmiller/go-c8y-cli/pkg/extsdk"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/alarms"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/binaries"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/core"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/devicegroups"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/devices"
@@ -138,6 +139,7 @@ type Item struct {
 	Value    string    // the last value of a series, or the version of a software
 	Kind     string    // the type of a software
 	Values   []float64 // the newest first
+	Level    int       // of a child device: 0 is directly below the device
 }
 
 // Activity is what happens on a device
@@ -338,11 +340,22 @@ func (b *tenantBackend) File(event string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
 	result := b.client.Events.Binaries.Download(ctx, event, eventbinaries.DownloadOptions{})
-	if result.Err != nil {
-		return nil, checkRead(result.Err)
+	return readBinary(result.Data, result.Err)
+}
+
+func (b *tenantBackend) Binary(id string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+	defer cancel()
+	result := b.client.Binaries.Download(ctx, id, binaries.DownloadOptions{})
+	return readBinary(result.Data, result.Err)
+}
+
+func readBinary(file core.BinaryResponse, err error) ([]byte, error) {
+	if err != nil {
+		return nil, checkRead(err)
 	}
-	defer func() { _ = result.Data.Close() }()
-	data, err := io.ReadAll(io.LimitReader(result.Data.Reader(), fileLimit+1))
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file.Reader(), fileLimit+1))
 	if err == nil && len(data) > fileLimit {
 		err = fmt.Errorf("it is larger than %s", fileSize(fileLimit))
 	}

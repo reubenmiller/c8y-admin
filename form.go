@@ -295,6 +295,11 @@ func (m *model) formLines(width int) []string {
 type menuItem struct {
 	key, label, note string
 	do               func() tea.Cmd
+
+	// only for the actions of a section
+	short   string // for the line with the keys. Empty if it is only in the menu
+	reads   bool   // changes nothing, so it is possible in each mode
+	deletes bool   // needs a mode which can delete
 }
 
 // menu is a list of actions or lists. If the entries have keys, these work at once and "/" starts

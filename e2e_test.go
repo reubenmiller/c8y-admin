@@ -536,7 +536,7 @@ func TestE2EDevices(t *testing.T) {
 	term.wait("Devices 1 ", "─ Pump 001")
 	term.send("\r")
 	term.wait("Overview", "Alarms", "SN-48000", "Berlin")
-	term.send("9")
+	term.send("v")
 	term.wait("▾ c8y_Firmware: {2}", "/ filter")
 	term.snap("22-json")
 	term.send("/software -url -.type\r")
@@ -551,7 +551,7 @@ func TestE2EDevices(t *testing.T) {
 	term.send("\x1b")
 	term.wait("─ Devices")
 	term.esc()
-	term.send("/pump 011\r\r9")
+	term.send("/pump 011\r\rv")
 	term.wait("─ Pump 011 ─", "/ software -url -.type", "▾ 0: {3 of 4}")
 	term.waitGone("c8y_Firmware")
 	if got := c8y(t, "inventory", "get", "--id", deviceID(t, "Pump 011"), "--select", "c8y_SoftwareList.0.name", "-o", "json"); !strings.Contains(got, `"alsa-utils"`) || strings.Contains(got, "bash") {
@@ -654,7 +654,7 @@ sed 's/"interval": 30/"interval": 12345678901234567/; s/"Gateway 124"/"Gateway '
 		t.Error(doc)
 	}
 	// with a filter, the editor only gets what is shown, and the rest of the fragment stays
-	term.send("\r9/interval\r")
+	term.send("\rv/interval\r")
 	term.wait("/ interval", "▾ demo_Settings: {1 of 4}", "interval: 30")
 	term.send("e")
 	term.wait("EDITOR IS OPEN")

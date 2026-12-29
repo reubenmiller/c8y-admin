@@ -27,11 +27,12 @@ func (m *model) sectionName(s section, d *detail) string {
 		return fmt.Sprintf("%s %d", name, len(items))
 	}
 	name := map[section]string{overviewSection: "Overview", alarmsSection: "Alarms", operationsSection: "Operations", eventsSection: "Events",
-		measurementsSection: "Measurements", softwareSection: "Software", configurationSection: "Configuration", servicesSection: "Services", jsonSection: "JSON"}[s]
+		measurementsSection: "Measurements", softwareSection: "Software", configurationSection: "Configuration", servicesSection: "Services",
+		logsSection: "Logs", accessSection: "Remote access", childrenSection: "Children", identitySection: "External IDs", jsonSection: "JSON"}[s]
 	switch s {
 	case overviewSection, jsonSection:
 		return name
-	case eventsSection, measurementsSection, configurationSection, servicesSection:
+	case eventsSection, measurementsSection, configurationSection, servicesSection, logsSection, accessSection, childrenSection, identitySection:
 		if d == nil || d.parts[s] == nil || !d.parts[s].loaded {
 			return name
 		}
@@ -68,21 +69,21 @@ func (m *model) pageFrame() []string {
 		f.right = m.spinner() + " " + f.right
 	}
 	line := " "
-	// a small screen only has the number of the open section, and shorter names
+	// a small screen has shorter names without numbers, and the smallest only some of the sections
 	labels := make([]string, len(o.sections()))
 	gap := " "
-	for size := range 5 {
-		if size > 2 {
+	for size := range 4 {
+		if size > 1 {
 			gap = ""
 		}
 		wide := 1
 		for i, s := range o.sections() {
 			labels[i] = m.sectionName(s, d)
-			if (size > 0 && s != o.section) || size > 3 {
+			if size > 2 {
 				labels[i] = m.sectionName(s, nil)
 			}
-			if size > 1 {
-				labels[i] = strings.NewReplacer("Operations", "Ops", "Measurements", "Measure", "Configuration", "Config").Replace(labels[i])
+			if size > 0 {
+				labels[i] = strings.NewReplacer("Operations", "Ops", "Measurements", "Measure", "Configuration", "Config", "Remote access", "Access", "External IDs", "IDs").Replace(labels[i])
 			}
 			wide += len(labels[i]) + 2 + len(gap)
 		}
@@ -90,7 +91,14 @@ func (m *model) pageFrame() []string {
 			break
 		}
 	}
+	from, to := tabWindow(labels, slices.Index(o.sections(), o.section), inner, len(gap))
+	if from > 0 {
+		line = fg(t.subtle).Render("‹")
+	}
 	for i, s := range o.sections() {
+		if i < from || i >= to {
+			continue
+		}
 		label := " " + labels[i] + " "
 		m.zone(ansi.StringWidth(line)+1, top, ansi.StringWidth(label), 1, func() tea.Cmd { m.goTo(s); return nil })
 		if s == o.section {
@@ -99,6 +107,9 @@ func (m *model) pageFrame() []string {
 			line += fg(t.subtle).Render(label)
 		}
 		line += gap
+	}
+	if to < len(labels) {
+		line += fg(t.subtle).Render("›")
 	}
 	rows := m.pageRows()
 	if v := m.shownTree(); v != nil {
@@ -111,7 +122,7 @@ func (m *model) pageFrame() []string {
 	}
 	body := m.pageBody()
 	head := m.sectionHead(top+1, inner)
-	from := max(0, min(o.scroll, len(body)-rows))
+	from = max(0, min(o.scroll, len(body)-rows))
 	if items := m.pageItems(); len(items) > 0 {
 		from = max(0, min(o.cursor-rows/2, len(body)-rows))
 		for i := from; i < min(len(items), from+rows); i++ {
@@ -120,6 +131,30 @@ func (m *model) pageFrame() []string {
 	}
 	f.offset, f.total = from, len(body)+1+len(head)
 	return f.draw(slices.Concat([]string{line}, head, body[from:min(len(body), from+rows)]), m.width, m.pageHeight())
+}
+
+// tabWindow returns which names of sections fit in the width, with the open one in the middle
+func tabWindow(labels []string, at, width, gap int) (from, to int) {
+	size := func(i int) int { return ansi.StringWidth(labels[i]) + 2 + gap }
+	all := 1 - gap
+	for i := range labels {
+		all += size(i)
+	}
+	if all <= width {
+		return 0, len(labels)
+	}
+	from, to = at, at+1
+	room := width - 2 - size(at)
+	for more := true; more; {
+		more = false
+		if to < len(labels) && size(to) <= room {
+			room, to, more = room-size(to), to+1, true
+		}
+		if from > 0 && size(from-1) <= room {
+			room, from, more = room-size(from-1), from-1, true
+		}
+	}
+	return from, to
 }
 
 // pageBody has all lines of the open section
@@ -149,12 +184,15 @@ func (m *model) pageBody() []string {
 	if len(items) == 0 && o.section == softwareSection && o.filtered() {
 		return note("No software matches the filter. Escape removes it.")
 	}
+	spec := o.section.spec()
+	if len(items) == 0 && len(lines) == 0 && spec.empty != "" {
+		return note(spec.empty)
+	}
 	if len(items) == 0 && len(lines) == 0 {
 		return note(map[section]string{alarmsSection: "No active alarms", eventsSection: "No events", servicesSection: "No services",
-			configurationSection: "The device does not list its configurations (c8y_SupportedConfigurations)",
-			operationsSection:    fmt.Sprintf("No operations in the last %d days", activityDays),
-			measurementsSection:  fmt.Sprintf("No measurements in the last %d days", activityDays),
-			softwareSection:      "The device does not list its software"}[o.section])
+			operationsSection:   fmt.Sprintf("No operations in the last %d days", activityDays),
+			measurementsSection: fmt.Sprintf("No measurements in the last %d days", activityDays),
+			softwareSection:     "The device does not list its software"}[o.section])
 	}
 	// the cursor is on an item, so an error stays above the items only when there are none
 	if len(items) == 0 {
@@ -174,8 +212,8 @@ func (m *model) pageBody() []string {
 			lines = append(lines, m.eventLine(item, i == o.cursor, m.width-2, ""))
 			continue
 		}
-		if o.section == configurationSection {
-			lines = append(lines, m.configLine(&item, i == o.cursor, m.width-2))
+		if spec.line != nil {
+			lines = append(lines, spec.line(m, &item, i == o.cursor, m.width-2))
 			continue
 		}
 		lines = append(lines, m.itemLine(item, i == o.cursor, m.width-2))

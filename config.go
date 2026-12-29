@@ -100,56 +100,40 @@ func (m *model) configLine(item *Item, cursor bool, width int) string {
 	return m.tableLine(cursor, width, cell{text: item.Title, wide: name}, cell{text: now, wide: set, style: fg(m.theme.subtle)}, cell{text: read, wide: last, style: style})
 }
 
+func readConfigurations(b Backend, device string, doc []byte) ([]Item, error) {
+	events, err := b.Configurations(device, configTypes(doc))
+	return configItems(doc, events), err
+}
+
 // configMenu is what can be done with one configuration
-func (m *model) configMenu(item Item) []menuItem {
+func (m *model) configMenu(selected *Item) []menuItem {
+	if selected == nil {
+		return nil
+	}
+	item := *selected
 	device := m.open.row
 	if d := m.details[m.open.key]; d != nil && d.doc != nil {
 		device = makeRow(devicesList, d.doc)
 	}
 	target := opTarget{rows: []Row{device}}
 	kind := item.ID
-	items := []menuItem{{key: "enter", label: "Show", do: func() tea.Cmd { return m.readFile(device, item, false) }}}
-	if !m.session.canUpdate() {
-		return items
-	}
-	return append(items,
-		menuItem{key: "g", label: "Get it from the device", note: target.note(getConfig), do: func() tea.Cmd {
+	return []menuItem{{key: "enter", label: "Show", short: "show", reads: true, do: func() tea.Cmd { return m.readFile(device, item, false) }},
+		{key: "g", label: "Get it from the device", short: "get", note: target.note(getConfig), do: func() tea.Cmd {
 			m.opTarget = target
 			return m.getConfiguration(kind)
 		}},
-		menuItem{key: "e", label: "Edit and send", note: target.note(sendConfig), do: func() tea.Cmd { return m.readFile(device, item, true) }},
-		menuItem{key: "p", label: "Send one of the repository", note: target.note(sendConfig), do: func() tea.Cmd {
+		{key: "e", label: "Edit and send", short: "edit", note: target.note(sendConfig), do: func() tea.Cmd { return m.readFile(device, item, true) }},
+		{key: "p", label: "Send one of the repository", short: "send another", note: target.note(sendConfig), do: func() tea.Cmd {
 			m.opTarget = target
 			return m.sendConfiguration(kind)
 		}},
-		menuItem{key: "i", label: "Send a file of this computer", note: target.note(sendConfig), do: func() tea.Cmd {
+		{key: "i", label: "Send a file of this computer", note: target.note(sendConfig), do: func() tea.Cmd {
 			m.ask(form{title: "Send " + item.Title + " to " + device.Title, fields: []formField{
 				{name: "file", label: "File", needed: true, hint: "path on this computer", check: isFile}}, done: func(f *form) tea.Cmd {
 				return m.storeAndSend(device, kind, homePath(f.value("file")), nil)
 			}})
 			return nil
-		}})
-}
-
-// configKey returns false if the key is not for a configuration
-func (m *model) configKey(key string) (tea.Cmd, bool) {
-	items := m.pageItems()
-	if m.open.cursor >= len(items) {
-		return nil, false
-	}
-	for _, entry := range m.configMenu(items[m.open.cursor]) {
-		if entry.key != key {
-			continue
-		}
-		if key != "enter" && m.anyBusy(devicesList, []Row{m.open.row}) {
-			return m.notify(noticeInfo, "This is still being changed"), true
-		}
-		return entry.do(), true
-	}
-	if slices.Contains([]string{"g", "e", "p", "i"}, key) {
-		return m.readOnly(), true
-	}
-	return nil, false
+		}}}
 }
 
 // getConfiguration asks the devices to upload the file. This changes nothing on them, so it is only

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"slices"
 	"strings"
@@ -89,6 +90,12 @@ type Backend interface {
 	Configurations(device string, types []string) (map[string][]byte, error)
 	// File returns the file of an event
 	File(event string) ([]byte, error)
+	// Binary returns a file of the inventory
+	Binary(id string) ([]byte, error)
+	// Read returns the answer of any path of the API, or errGone
+	Read(path string, params url.Values) ([]byte, error)
+	// Command prepares a c8y command which uses the terminal itself
+	Command(args ...string) (*exec.Cmd, error)
 	// Run runs one c8y command with stdin, and returns its output. The error has the messages
 	// of c8y. There can be an output and an error, if a part of the command failed
 	Run(args []string, stdin string) (string, error)
@@ -236,6 +243,21 @@ func (b *tenantBackend) RowsIn(l list, group string) ([]string, error) {
 		}
 	}
 	return ids, nil
+}
+
+func (b *tenantBackend) Read(path string, params url.Values) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+	defer cancel()
+	return b.get(ctx, path, params)
+}
+
+func (b *tenantBackend) Command(args ...string) (*exec.Cmd, error) {
+	if b.ext.Bin == "" {
+		return nil, extsdk.ErrNoC8yBin
+	}
+	cmd := exec.Command(b.ext.Bin, args...)
+	cmd.Env = b.ext.Environ()
+	return cmd, nil
 }
 
 // Run does not use extsdk.Exec: a prompt of c8y opens the terminal by itself, which would

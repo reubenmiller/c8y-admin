@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +42,9 @@ type fakeBackend struct {
 	configEvents map[string][]byte // the event of each type
 	files        map[string]string // by the id of the event
 	stored       string
+	mu           sync.Mutex
+	answers      map[string]string // JSON by the path of the request
+	asked        []string
 	noStore      bool                       // the repository takes no files
 	lists        map[list]map[string]string // JSON of the rows of the other lists
 }
@@ -91,6 +97,25 @@ func (b *fakeBackend) File(event string) ([]byte, error) {
 		return []byte(text), nil
 	}
 	return nil, errors.New("not found")
+}
+func (b *fakeBackend) Binary(id string) ([]byte, error) { return b.File("binary " + id) }
+
+// Read answers with b.answers, by the path. b.asked has the whole requests
+func (b *fakeBackend) Read(path string, params url.Values) ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(params) > 0 {
+		b.asked = append(b.asked, path+"?"+params.Encode())
+	} else {
+		b.asked = append(b.asked, path)
+	}
+	if answer, ok := b.answers[path]; ok {
+		return []byte(answer), nil
+	}
+	return nil, errGone
+}
+func (b *fakeBackend) Command(args ...string) (*exec.Cmd, error) {
+	return exec.Command("c8y", args...), nil // is never run in tests
 }
 func (b *fakeBackend) Activity(string) (Activity, error) { return b.activity, nil }
 func (b *fakeBackend) Operations(ids []string) ([]Item, error) {
