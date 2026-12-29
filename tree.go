@@ -30,6 +30,7 @@ type node struct {
 	// set by the filter
 	shown bool
 	hit   bool // matches by itself
+	skip  bool // a built-in field which is hidden
 	inner bool // is only shown because of something inside
 }
 
@@ -109,6 +110,28 @@ func (n *node) label() string {
 }
 
 func (n *node) link() bool { return n.parent != nil && n.parent.parent == nil && isLink(n.name) }
+
+// builtIn is true for the links to other objects, which the server adds. They are long and rarely
+// needed
+func (n *node) builtIn() bool { return n.link() || (n.name == "self" && n.kind == '"') }
+
+// skipBuiltIn hides these fields, but not the ones which the filter asks for by their name. It
+// returns how many are hidden
+func (n *node) skipBuiltIn(hide bool, terms []condition) int {
+	count := 0
+	for _, kid := range n.kids {
+		name := strings.ToLower(kid.name)
+		kid.skip = hide && kid.builtIn() && !slices.ContainsFunc(terms, func(t condition) bool {
+			return !t.hide && t.kind != '=' && (t.matches(kid) || strings.Contains(t.text, name))
+		})
+		if kid.skip {
+			count++
+			continue
+		}
+		count += kid.skipBuiltIn(hide, terms)
+	}
+	return count
+}
 
 // ---- filter ----
 
@@ -205,6 +228,10 @@ func narrows(terms []condition) bool {
 // what is hidden. The ones around it are shown too, as they tell where it is
 func (n *node) filter(terms []condition, all bool) bool {
 	n.shown, n.hit, n.inner = false, false, false
+	if n.skip {
+		n.hideAll()
+		return false
+	}
 	for _, t := range terms {
 		if !t.matches(n) {
 			continue
@@ -231,8 +258,12 @@ func (n *node) hideAll() {
 	}
 }
 
-// count returns the number of properties, and how many of them the filter shows
+// count returns the number of properties, and how many of them the filter shows. Hidden built-in
+// fields are not counted
 func (n *node) count() (shown, all int) {
+	if n.skip {
+		return 0, 0
+	}
 	if n.name != "" {
 		all++
 		if n.shown {
@@ -258,9 +289,15 @@ func (n *node) shownKids() []*node {
 
 // amount is the number of values in a container, e.g. {3}, or {1 of 3} with a filter
 func (n *node) amount() string {
-	text := strconv.Itoa(len(n.kids))
-	if shown := len(n.shownKids()); shown != len(n.kids) {
-		text = fmt.Sprintf("%d of %d", shown, len(n.kids))
+	all := 0
+	for _, kid := range n.kids {
+		if !kid.skip {
+			all++
+		}
+	}
+	text := strconv.Itoa(all)
+	if shown := len(n.shownKids()); shown != all {
+		text = fmt.Sprintf("%d of %d", shown, all)
 	}
 	if n.kind == '[' {
 		return "[" + text + "]"
@@ -315,6 +352,7 @@ type treeState struct {
 	filter string
 	// a filter opens what it finds, without a change of the folds from before
 	plain, filtered folds
+	builtIn         bool // also show the built-in fields
 	version         int
 }
 
@@ -371,6 +409,7 @@ type tree struct {
 	cursor, offset int
 	typing         bool // the filter has the focus
 	most           int  // the most lines there were
+	skipped        int  // the number of hidden built-in fields
 	drawn          layout
 }
 
@@ -390,7 +429,9 @@ func (v *tree) lay(root *node, state *treeState, head []string, width int) {
 	}
 	v.drawn = now
 	at := v.at()
-	root.filter(parseFilter(state.filter), !narrows(parseFilter(state.filter)))
+	terms := parseFilter(state.filter)
+	v.skipped = root.skipBuiltIn(!state.builtIn, terms)
+	root.filter(terms, !narrows(terms))
 	v.lines = nil
 	for _, text := range head {
 		v.lines = append(v.lines, treeLine{text: text})

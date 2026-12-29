@@ -121,7 +121,7 @@ local packages = ['alsa-utils', 'bash', 'busybox', 'curl', 'dbus', 'dnsmasq', 'd
     c8y_Hardware: { serialNumber: row.serial, model: row.model, revision: '1.2' },
     c8y_Firmware: { name: 'demo-os', version: '4.2.1' },
     c8y_SoftwareList: [
-        { name: packages[i], version: '%d.%d.%d' % [1 + i % 5, i % 9, i % 4], url: 'https://packages.example.com/' + packages[i] + '.ipk' }
+        { name: packages[i], version: '%d.%d.%d' % [1 + i % 5, i % 9, i % 4], softwareType: if i % 12 == 7 then 'container' else 'apt', url: 'https://packages.example.com/' + packages[i] + '.ipk' }
         for i in std.range(0, std.length(packages) - 1)
     ],
     c8y_Network: {

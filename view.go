@@ -243,6 +243,9 @@ func (m *model) listFrame(width int) []string {
 		text := fmt.Sprintf("No %s matches", p.rowNoun())
 		if len(p.all) == 0 && p.search == "" && !p.filtered() {
 			text = fmt.Sprintf("There are no %s", many(p.rowNoun()))
+			if p.list == tenantsList {
+				text += " below this one"
+			}
 		}
 		if p.limited() {
 			text += fmt.Sprintf(" in the newest %d. A filter (f) looks at all of them", len(p.all))
@@ -365,6 +368,9 @@ func (m *model) gridColumns(p *page, width int) []int {
 	need[0] = max(ansi.StringWidth(names[0]), p.titleWide)
 	for i := 1; i < len(names) && i <= len(p.wide); i++ {
 		need[i] = max(ansi.StringWidth(names[i]), min(34, p.wide[i-1]))
+		if p.wide[i-1] == 0 && len(p.all) > 0 && (i < len(names)-1 || !timed) {
+			need[i] = 0 // no row has a value
+		}
 	}
 	last := len(names) - 1
 	if timed {
@@ -383,7 +389,11 @@ func (m *model) gridColumns(p *page, width int) []int {
 		}
 		return n
 	}
-	title := min(need[0], max(16, room*34/100))
+	share := 34
+	if p.list.newest() {
+		share = 50 // the text says what happened
+	}
+	title := min(need[0], max(16, room*share/100))
 	full := need[0]
 	need[0] = title
 	// first the widest columns get smaller, then the last ones before the time are left out
@@ -912,9 +922,12 @@ func (m *model) keyLine(y int) string {
 			keys, last = []string{"type", "name  -hide  =value", "enter", "keep", "esc", "clear", "↑↓", "move"}, nil
 			break
 		}
-		keys = []string{"/", "filter", "enter", "fold", "z", "fold all", "-", "hide", "+", "only this", "y", "copy", "p", "copy path"}
+		keys = []string{"/", "filter", "b", "built-in fields", "enter", "fold", "z", "fold all", "-", "hide", "+", "only this", "y", "copy", "p", "copy path"}
 		last = []string{"esc", "close"}
 		if m.popup == noPopup {
+			if len(m.open.sections()) > 1 {
+				keys = append([]string{"tab", "next section"}, keys...)
+			}
 			if m.session.canUpdate() {
 				if len(parseFilter(v.state.filter)) > 0 {
 					keys = append(keys, "e", "edit shown", "E", "edit all")
@@ -942,6 +955,10 @@ func (m *model) keyLine(y int) string {
 			keys = append([]string{"← →", "change"}, keys...)
 		case rowsField:
 			keys = append([]string{"space", "list"}, keys...)
+		case textField:
+			if len(m.form.fields[m.form.at].known) > 0 {
+				keys = append([]string{"← →", "choose"}, keys...)
+			}
 		}
 	case m.popup == shellPopup:
 		keys, last = []string{"enter", "review", "↑↓", "earlier commands", "esc", "close"}, nil
@@ -950,16 +967,22 @@ func (m *model) keyLine(y int) string {
 		if m.showCommands {
 			keys[5] = "hide commands"
 		}
+		if m.result.list == servicesList {
+			keys = keys[2:]
+		}
 	case m.focus == onPage:
 		keys = []string{"tab", "next section", "↑↓", "move"}
 		if m.open.section != overviewSection {
 			keys = append(keys, "enter", "details")
 		}
-		l, _ := m.pageTarget()
+		l, rows := m.pageTarget()
 		if _, ok := sectionLists[m.open.section]; ok {
 			keys = append(keys, "L", "as a list")
 		}
-		keys = append(append(keys, m.actionKeys(l)...), "x", "actions")
+		keys = append(append(keys, m.actionKeys(l, rows)...), "x", "actions")
+		if i := slices.Index(keys, "s"); i >= 0 && m.open.section == servicesSection && l == devicesList {
+			keys = slices.Delete(keys, i, i+2)
+		}
 		if len(m.jobs) > 0 {
 			if m.canUndo() {
 				keys = append(keys, "u", "undo")
@@ -982,7 +1005,7 @@ func (m *model) keyLine(y int) string {
 		if p.list.remote() {
 			keys = append(keys, "enter", m.enterLabel())
 		}
-		keys = append(append(keys, m.actionKeys(p.list)...), "x", "actions")
+		keys = append(append(keys, m.actionKeys(p.list, p.selection())...), "x", "actions")
 		if len(p.list.spec().filter) > 0 || !p.list.remote() {
 			keys = append(keys, "f", "filter")
 		}
@@ -1006,7 +1029,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"p", "E", "A", "D", "g", "L", "f", "c", "↑↓", "+", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "tab", "y", "z", "/", ":", "enter", "type"} {
+	for _, key := range []string{"p", "y", "-", "+", "z", "E", "A", "D", "g", "L", "f", "c", "↑↓", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}
@@ -1024,10 +1047,10 @@ func (m *model) keyLine(y int) string {
 }
 
 // actionKeys are the main actions of a list which are possible now
-func (m *model) actionKeys(l list) []string {
+func (m *model) actionKeys(l list, rows []Row) []string {
 	var keys []string
 	for _, a := range actionsOf(l) {
-		if a.key != "" && !a.quiet && m.canDo(a) {
+		if a.key != "" && !a.quiet && m.canDo(a) && (!a.offered || slices.ContainsFunc(rows, a.when)) {
 			label := strings.ToLower(a.label[:1]) + a.label[1:]
 			keys = append(keys, a.key, strings.TrimSuffix(strings.TrimSuffix(label, " command"), " JSON"))
 		}

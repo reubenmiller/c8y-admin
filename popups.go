@@ -200,6 +200,13 @@ func (m *model) question() string {
 		return m.operationQuestion(j.commands[0])
 	}
 	text := fmt.Sprintf("Make these %d changes?", len(j.commands))
+	if j.sends() && j.list == servicesList {
+		n := 0
+		for _, cmd := range j.commands {
+			n += len(cmd.Rows)
+		}
+		text = fmt.Sprintf("%s %s?", j.commands[0].Label, plural(n, "service"))
+	}
 	if len(j.commands) == 1 {
 		text = j.commands[0].Sentence() + "?"
 	}
@@ -216,6 +223,9 @@ func (m *model) operationQuestion(cmd Command) string {
 	text := fmt.Sprintf("Send %q to %s?", cmd.Label, quote(cmd.Rows, "device"))
 	if strings.HasPrefix(cmd.Label, "$ ") {
 		text = fmt.Sprintf("Run this shell command on %s?", quote(cmd.Rows, "device"))
+	}
+	if cmd.List == servicesList {
+		text = fmt.Sprintf("%s %s?", cmd.Label, quote(cmd.Rows, "service"))
 	}
 	if m.session.Dry {
 		text += " (dry run)"
@@ -454,7 +464,8 @@ func (m *model) helpLines() []string {
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
 		{"-  +", "hide the property, show only this one"},
 		{"backspace", "remove the last word of the filter"},
-		{"enter  ← →", "fold, unfold"},
+		{"b", "show or hide the built-in fields, e.g. the links to parents"},
+		{"enter  h l", "fold, unfold"},
 		{"z", "fold or unfold all"},
 		{"e  E", "edit what the filter shows, or everything"},
 		{"y  p", "copy the value, copy the path for --select"},

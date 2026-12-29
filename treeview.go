@@ -17,6 +17,11 @@ func (m *model) treeState(name string) *treeState {
 	if m.treeStates[name] == nil {
 		m.treeStates[name] = &treeState{}
 	}
+	// the built-in fields are shown or hidden in every JSON
+	if s := m.treeStates[name]; s.builtIn != m.builtIn {
+		s.builtIn = m.builtIn
+		s.version++
+	}
 	return m.treeStates[name]
 }
 
@@ -70,7 +75,13 @@ func (m *model) treeKey(v *tree, key, text string) (tea.Cmd, bool) {
 		v.move(by)
 		return nil, true
 	}
+	// on a page with sections, the arrows go to the next one as everywhere else
+	sections := m.popup == noPopup && len(m.open.sections()) > 1
 	if v.typing {
+		if sections && (key == "tab" || key == "shift+tab") {
+			v.typing = false
+			return nil, false
+		}
 		if key == "enter" || key == "tab" || key == "esc" {
 			v.typing = false
 		}
@@ -80,7 +91,12 @@ func (m *model) treeKey(v *tree, key, text string) (tea.Cmd, bool) {
 		}
 		return nil, true
 	}
+	if sections && (key == "left" || key == "right") {
+		return nil, false
+	}
 	switch key {
+	case "b":
+		m.builtIn = !m.builtIn
 	case "/":
 		v.typing = true
 		// the next word starts at once
@@ -156,11 +172,19 @@ func (m *model) filterLine(v *tree, x, y, width int) string {
 		line += fg(t.subtle).Render("filter")
 	}
 	m.zone(x, y, width, 1, func() tea.Cmd { v.typing = true; return nil })
+	right := ""
 	if shown, all := v.root.count(); shown < all {
-		right := fg(t.accent).Render(fmt.Sprintf("%d of %d properties", shown, all)) + " "
-		if room := width - ansi.StringWidth(right) - 1; room > 12 {
-			line = pad(line, room) + " " + right
+		right = fg(t.accent).Render(fmt.Sprintf("%d of %d properties", shown, all)) + " "
+	}
+	if v.skipped > 0 {
+		text := fg(t.subtle).Render(plural(v.skipped, "built-in field") + " hidden")
+		if ansi.StringWidth(right)+ansi.StringWidth(text)+16 < width {
+			m.zone(x+width-ansi.StringWidth(right)-ansi.StringWidth(text)-2, y, ansi.StringWidth(text), 1, func() tea.Cmd { m.builtIn = true; return nil })
+			right = text + "  " + right
 		}
+	}
+	if room := width - ansi.StringWidth(right) - 1; right != "" && room > 12 {
+		line = pad(line, room) + " " + right
 	}
 	return pad(line, width)
 }
@@ -181,6 +205,8 @@ func (m *model) treeLines(v *tree, x, y, width, rows int) []string {
 		text := "Nothing matches the filter. Backspace removes its last word."
 		if len(v.root.kids) == 0 {
 			text = "Empty"
+		} else if len(parseFilter(v.state.filter)) == 0 {
+			text = "There are only built-in fields. Press b to show them."
 		}
 		lines = append(lines, "  "+fg(m.theme.subtle).Render(text))
 	}

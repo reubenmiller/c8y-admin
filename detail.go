@@ -257,7 +257,7 @@ func (m *model) detailRead(msg detailMsg) tea.Cmd {
 func softwareItems(doc []byte) []Item {
 	var items []Item
 	for _, item := range gjson.GetBytes(doc, "c8y_SoftwareList").Array() {
-		items = append(items, Item{ID: text(item, "name"), Title: text(item, "name"), Value: text(item, "version"), Doc: []byte(item.Raw)})
+		items = append(items, Item{ID: text(item, "name"), Title: text(item, "name"), Value: text(item, "version"), Kind: text(item, "softwareType"), Doc: []byte(item.Raw)})
 	}
 	slices.SortStableFunc(items, func(a, b Item) int { return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)) })
 	return items
@@ -345,6 +345,9 @@ func (m *model) pageKey(key, text string) tea.Cmd {
 			m.openItem(items[o.cursor])
 		}
 	default:
+		if o.section == servicesSection && key == serviceAction.key && len(m.pageItems()) == 0 {
+			return m.notify(noticeInfo, "There is no service") // and never a shell command
+		}
 		// first the keys of the alarm or operation at the cursor, then the ones of the device
 		if l, rows := m.pageTarget(); l != o.key.list && key != "g" {
 			// never delete the device if the key was for the line
@@ -375,7 +378,10 @@ func (m *model) pageTarget() (list, []Row) {
 	return o.key.list, []Row{o.row}
 }
 
-func (m *model) goTo(s section) { m.open.section, m.open.cursor, m.open.scroll = s, 0, 0 }
+func (m *model) goTo(s section) {
+	m.open.section, m.open.cursor, m.open.scroll = s, 0, 0
+	m.open.json.typing = false
+}
 
 func (m *model) scrollPage(by int) {
 	o := m.open

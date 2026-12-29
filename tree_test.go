@@ -103,15 +103,19 @@ func openJSON(t *testing.T, doc string) (*model, *[]string) {
 
 func TestFoldTheTree(t *testing.T) {
 	m, _ := openJSON(t, `{"id":"101","name":"Pump 1","hw":{"model":"X","deep":{"a":1}},"list":[{"n":"a"},{"n":"b"}],"self":"https://x","childDevices":{"references":[]}}`)
-	wantText(t, m, "▾ hw: {2}", "  model: \"X\"", "▾ list: [2]", `▸ 0: {1}  n: "a"`, "▸ childDevices: {1}")
+	wantText(t, m, "▾ hw: {2}", "  model: \"X\"", "▾ list: [2]", `▸ 0: {1}  n: "a"`, "2 built-in fields hidden")
+	lacksText(t, m, "childDevices", "https://x", "properties")
+	press(m, "b")
+	wantText(t, m, "▸ childDevices: {1}", "https://x")
+	lacksText(t, m, "built-in fields hidden")
 	press(m, "down down enter")
 	wantText(t, m, `▌▸ hw: {2}  model: "X", deep: {1}`)
 	lacksText(t, m, "a: 1")
-	press(m, "right right down right right") // open hw, go inside, to deep, inside
+	press(m, "l l down l l") // open hw, go inside, to deep, inside
 	wantText(t, m, "▌      a: 1")
-	press(m, "left") // to the property around it
+	press(m, "h") // to the property around it
 	wantText(t, m, "▌  ▾ deep: {1}")
-	press(m, "left")
+	press(m, "h")
 	wantText(t, m, "▌  ▸ deep: {1}")
 	press(m, "z")
 	wantText(t, m, "▌▸ hw: {2}", "▸ list: [2]", "▸ childDevices")
@@ -127,7 +131,7 @@ func TestFilterKeys(t *testing.T) {
 	press(m, "down down -")
 	wantText(t, m, "/ -.hw", "9 of 12 properties", "▌▾ list: [2]")
 	lacksText(t, m, "model")
-	press(m, "down right down down") // the url of the first one
+	press(m, "down l down down") // the url of the first one
 	press(m, "-")
 	wantText(t, m, "-.list[].url", "▾ 0: {1 of 2}", "▸ 1: {1 of 2}")
 	press(m, "backspace")
@@ -151,7 +155,7 @@ func TestFilterKeys(t *testing.T) {
 	wantText(t, m, "/ filter", "big: {1}")
 	press(m, "/ x x enter")
 	wantText(t, m, "Nothing matches the filter", "0 of 12")
-	press(m, "enter - + y p z left right down")
+	press(m, "enter - + y p z h l down")
 	wantText(t, m, "Nothing matches the filter")
 	m.Update(tea.PasteMsg{Content: "qqq"}) // not typing
 	press(m, "backspace /")
@@ -200,18 +204,18 @@ func TestReloadKeepsTheCursorAndTheFolds(t *testing.T) {
 func TestLongTextInTheTree(t *testing.T) {
 	m, _ := openJSON(t, `{"id":"101","text":"`+strings.Repeat("word ", 60)+`end","lines":"one\ntwo\u001b[2J","`+strings.Repeat("n", 300)+`":1}`)
 	wantText(t, m, `▸ text: "word word`, "…", `▸ lines: "one\ntwo\u001b[2J"`)
-	press(m, "down right")
+	press(m, "down l")
 	wantText(t, m, "▾ text:", "word end")
-	press(m, "end up right")
+	press(m, "end up l")
 	wantText(t, m, "▌▾ lines", "│     one", "│     two")
-	press(m, "down down left")
+	press(m, "down down h")
 	wantText(t, m, "▌▸ lines")
 }
 
 func TestNotJSON(t *testing.T) {
 	for _, doc := range []string{"", "nope", "[]", "{}", `"x"`, "[1]", `{"a":1,"a":2}`, `{"a"`, "null"} {
 		m, _ := openJSON(t, doc)
-		press(m, "enter z - + y p left right end /")
+		press(m, "enter z - + y p h l end /")
 		press(m, "a enter")
 		_ = m.View()
 	}
@@ -234,6 +238,51 @@ func TestTreeOfAnOperation(t *testing.T) {
 	wantText(t, m, "Operations 1")
 	press(m, "enter end")
 	wantText(t, m, "/ sta", `▌  status: "SUCCESSFUL"`)
+}
+
+// The JSON is one of the sections, so the keys to leave it are the same as in the others
+func TestLeaveTheJSON(t *testing.T) {
+	m, _ := openJSON(t, `{"id":"101","name":"Pump 1","hw":{"model":"X"}}`)
+	wantText(t, m, "/ filter", "tab next section", "b built-in fields")
+	for _, keys := range []string{"left", "tab", "right", "/ tab", "/ x tab", "3", "/ enter left"} {
+		m.goTo(jsonSection)
+		press(m, keys)
+		if m.open.section == jsonSection || m.open.json.typing {
+			t.Errorf("%q: section %d, typing %v", keys, m.open.section, m.open.json.typing)
+		}
+	}
+	// a click on another section also ends the typing
+	press(m, "v /")
+	clickOn(t, m, "Overview", 1)
+	press(m, "v")
+	if m.open.json.typing {
+		t.Error("the filter has the focus")
+	}
+}
+
+func TestBuiltInFields(t *testing.T) {
+	const links = `"self":"https://x/101","childDevices":{"references":[{"managedObject":{"name":"Child"}}]},"additionParents":{"references":[]}`
+	m, _ := openJSON(t, `{"id":"101","name":"Pump 1","source":{"id":"5","self":"https://x/5"},"mine":{"childDevices":7},`+links+`}`)
+	wantText(t, m, "4 built-in fields hidden", "source: {1}", "childDevices: 7")
+	lacksText(t, m, "https", "references", "additionParents")
+	// the filter can still ask for them, but a common word does not find what is inside
+	press(m, "/ a d d i t i o n enter")
+	wantText(t, m, "additionParents: {1}", "3 built-in fields hidden")
+	press(m, "/ esc / n a m e enter")
+	wantText(t, m, `name: "Pump 1"`)
+	lacksText(t, m, "Child")
+	press(m, "/ esc b")
+	wantText(t, m, "additionParents: {1}", "source: {2}", "https://x/5")
+	// it is the same for the next device
+	press(m, "esc down v")
+	if m.shownTree().skipped != 0 {
+		t.Error("hidden again")
+	}
+	press(m, "esc up v b")
+	clickOn(t, m, "hidden", 0)
+	if !m.builtIn {
+		t.Error("a click does not show them")
+	}
 }
 
 func BenchmarkTree(b *testing.B) {

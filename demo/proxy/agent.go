@@ -27,6 +27,7 @@ type agent struct {
 type software struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	Type    string `json:"softwareType,omitempty"`
 	URL     string `json:"url,omitempty"`
 	Action  string `json:"action,omitempty"`
 }
@@ -35,10 +36,13 @@ type operation struct {
 	ID       string                 `json:"id"`
 	DeviceID string                 `json:"deviceId"`
 	Command  *struct{ Text string } `json:"c8y_Command"`
-	Restart  json.RawMessage        `json:"c8y_Restart"`
-	Software []software             `json:"c8y_SoftwareUpdate"`
-	Firmware *software              `json:"c8y_Firmware"`
-	Config   json.RawMessage        `json:"c8y_DownloadConfigFile"`
+	Service  *struct {
+		Command string `json:"command"`
+	} `json:"c8y_ServiceCommand"` // DeviceID is the one of the service then
+	Restart  json.RawMessage `json:"c8y_Restart"`
+	Software []software      `json:"c8y_SoftwareUpdate"`
+	Firmware *software       `json:"c8y_Firmware"`
+	Config   json.RawMessage `json:"c8y_DownloadConfigFile"`
 	Profile  *struct {
 		Firmware *software  `json:"firmware"`
 		Software []software `json:"software"`
@@ -88,6 +92,9 @@ func (a *agent) run() {
 		}
 		for _, op := range found.Operations {
 			name, ok := a.names[op.DeviceID]
+			if op.Service != nil {
+				name, ok = "service", true
+			}
 			if !ok {
 				name = a.find(op.DeviceID)
 			}
@@ -133,6 +140,14 @@ func (a *agent) execute(op operation, name string) {
 		body["c8y_Command"] = map[string]string{"text": op.Command.Text, "result": result}
 		if !ok {
 			body["status"], body["failureReason"] = "FAILED", "Command returned a non-zero exit code. code=127"
+		}
+	case op.Service != nil:
+		time.Sleep(time.Second)
+		status := map[string]string{"START": "up", "STOP": "down", "RESTART": "up"}[op.Service.Command]
+		if status != "" {
+			if err := a.request(http.MethodPut, "/inventory/managedObjects/"+op.DeviceID, map[string]string{"status": status}, nil); err != nil {
+				body["status"], body["failureReason"] = "FAILED", err.Error()
+			}
 		}
 	case op.Restart != nil:
 		time.Sleep(4 * time.Second)

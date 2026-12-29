@@ -68,15 +68,26 @@ func (m *model) pageFrame() []string {
 		f.right = m.spinner() + " " + f.right
 	}
 	line := " "
-	short := 0
-	for _, s := range o.sections() {
-		short += len(m.sectionName(s, d)) + 3
-	}
-	for _, s := range o.sections() {
-		label := " " + m.sectionName(s, d) + " "
-		if short > inner && s != o.section {
-			label = " " + m.sectionName(s, nil) + " "
+	// a small screen only has the number of the open section, and shorter names
+	labels := make([]string, len(o.sections()))
+	for size := range 3 {
+		wide := 1
+		for i, s := range o.sections() {
+			labels[i] = m.sectionName(s, d)
+			if size > 0 && s != o.section {
+				labels[i] = m.sectionName(s, nil)
+			}
+			if size > 1 {
+				labels[i] = strings.NewReplacer("Operations", "Ops", "Measurements", "Measure").Replace(labels[i])
+			}
+			wide += len(labels[i]) + 3
 		}
+		if wide-1 <= inner {
+			break
+		}
+	}
+	for i, s := range o.sections() {
+		label := " " + labels[i] + " "
 		m.zone(ansi.StringWidth(line)+1, top, ansi.StringWidth(label), 1, func() tea.Cmd { m.goTo(s); return nil })
 		if s == o.section {
 			line += lipgloss.NewStyle().Background(t.chip).Foreground(t.accent).Bold(true).Render(label)
@@ -103,7 +114,11 @@ func (m *model) pageFrame() []string {
 		}
 	}
 	f.offset, f.total = from, len(body)+2
-	return f.draw(append([]string{line, ""}, body[from:min(len(body), from+rows)]...), m.width, m.frameHeight())
+	names := ""
+	if o.section == softwareSection && len(m.pageItems()) > 0 {
+		names = m.valueNames(inner)
+	}
+	return f.draw(append([]string{line, names}, body[from:min(len(body), from+rows)]...), m.width, m.frameHeight())
 }
 
 // pageBody has all lines of the open section
@@ -142,7 +157,11 @@ func (m *model) pageBody() []string {
 	}
 	lines = nil
 	for i, item := range items {
-		if o.section == measurementsSection || o.section == softwareSection {
+		if o.section == softwareSection {
+			lines = append(lines, m.softwareLine(item, i == o.cursor, m.width-2))
+			continue
+		}
+		if o.section == measurementsSection {
 			lines = append(lines, m.valueLine(item, i == o.cursor, m.width-2))
 			continue
 		}
@@ -228,7 +247,33 @@ func (m *model) statusIcon(status string) (string, lipgloss.Style) {
 	return "·", fg(m.theme.subtle)
 }
 
-// valueLine is one series of measurements, or one software
+// valueWidths are the columns of valueLine for a software
+func valueWidths(width int) (name, version, kind int) {
+	kind = 14
+	if width < 60 {
+		kind = 0
+	}
+	name = max(8, min(50, (width-kind-6)*55/100))
+	return name, max(8, min(40, width-kind-name-6)), kind
+}
+
+func (m *model) valueNames(width int) string {
+	name, version, kind := valueWidths(width)
+	return fg(m.theme.subtle).Render(pad("  "+pad("Name", name)+" "+pad("Version", version)+" "+pad("Type", kind), width))
+}
+
+// softwareLine is one installed software
+func (m *model) softwareLine(item Item, cursor bool, width int) string {
+	base, bar := lipgloss.NewStyle(), " "
+	if cursor {
+		base, bar = base.Background(m.theme.row), symBar
+	}
+	name, version, kind := valueWidths(width)
+	return padStyled(base.Foreground(m.theme.accent).Render(bar)+base.Render(" "+pad(item.Title, name)+" ")+base.Bold(true).Render(pad(item.Value, version))+
+		base.Foreground(m.theme.subtle).Render(" "+pad(item.Kind, kind)), width, base)
+}
+
+// valueLine is one series of measurements
 func (m *model) valueLine(item Item, cursor bool, width int) string {
 	base, bar := lipgloss.NewStyle(), " "
 	if cursor {
@@ -242,7 +287,7 @@ func (m *model) valueLine(item Item, cursor bool, width int) string {
 	if width < 60 || item.Time.IsZero() {
 		whenWide = 0
 	}
-	name := max(8, min(46, width-valueWide-whenWide-chart-6))
+	name := max(8, min(64, width-valueWide-whenWide-chart-6))
 	line := base.Foreground(m.theme.accent).Render(bar) + base.Render(" "+pad(item.Title, name)+" ") + base.Bold(true).Render(pad(item.Value, valueWide))
 	if chart > 0 {
 		line += base.Foreground(m.theme.info).Render(" "+sparkline(item.Values, chart)) + base.Render("  ")
@@ -653,11 +698,14 @@ func (m *model) gridOverview(l list, row Row, width int) []string {
 	t, spec := m.theme, l.spec()
 	var lines []string
 	wide := 12
+	if width > 50 {
+		wide = 17
+	}
 	add := func(name, value string) {
 		if value = strings.TrimSpace(value); value == "" {
 			return
 		}
-		for i, line := range wrap(clean(strings.ReplaceAll(value, "\n", " ")), max(6, width-wide-3)) {
+		for i, line := range wrap(clean(value), max(6, width-wide-3)) {
 			if i > 0 {
 				name = ""
 			}
@@ -684,13 +732,14 @@ func (m *model) gridOverview(l list, row Row, width int) []string {
 			shown[same(cell)] = true
 		}
 	}
-	names := map[string]string{"creationTime": "Created", "lastUpdated": "Updated", "owner": "Owner", "type": "Type", "count": "Count", "contextPath": "Path", "key": "Key", "creationRamp": "Ramp", "description": "Description", "status": "Status"}
+	names := map[string]string{"creationTime": "Created", "lastUpdated": "Updated", "owner": "Owner", "type": "Type", "count": "Count", "contextPath": "Path", "key": "Key", "creationRamp": "Ramp", "description": "Description", "status": "Status",
+		"firstOccurrenceTime": "First seen", "deviceId": "Device ID", "bulkOperationId": "Bulk operation"}
 	if !row.Time.IsZero() {
 		add(spec.cols[len(spec.cols)-1], row.Time.Local().Format("2006-01-02 15:04")+"  "+m.ago(row.Time))
 	}
 	add("ID", row.ID)
 	doc.ForEach(func(key, value gjson.Result) bool {
-		text := clean(strings.ReplaceAll(value.String(), "\n", " "))
+		text := strings.TrimSpace(clean(value.String()))
 		name := key.String()
 		if value.IsObject() || value.IsArray() || name == "self" || name == "id" || name == "time" || name == "startDate" || name == "groupId" || shown[same(text)] || (len(text) > 9 && strings.Contains(row.Title, text)) {
 			return true
@@ -698,7 +747,9 @@ func (m *model) gridOverview(l list, row Row, width int) []string {
 		if value.Type == gjson.Number && len(text) > 12 && strings.Contains(text, ".") {
 			text = strconv.FormatFloat(value.Num, 'g', 6, 64)
 		}
-		if other := names[name]; other != "" {
+		if other := names[name]; other == "" {
+			name = fieldName(name)
+		} else {
 			name = other
 			if !row.Time.IsZero() && name == spec.cols[len(spec.cols)-1] {
 				return true // the time of the row
@@ -711,6 +762,24 @@ func (m *model) gridOverview(l list, row Row, width int) []string {
 		return true
 	})
 	return lines
+}
+
+// fieldName makes a label of the name of a field: failureReason is Failure reason. Names of
+// fragments stay as they are
+func fieldName(name string) string {
+	if strings.ContainsAny(name, "_.- ") || name == "" || name[0] < 'a' || name[0] > 'z' {
+		return name
+	}
+	var out strings.Builder
+	out.WriteString(strings.ToUpper(name[:1]))
+	for i, r := range name[1:] {
+		if r >= 'A' && r <= 'Z' && !(name[i] >= 'A' && name[i] <= 'Z') {
+			out.WriteByte(' ')
+			r += 'a' - 'A'
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
 }
 
 func (m *model) draftLines(width int) []string {

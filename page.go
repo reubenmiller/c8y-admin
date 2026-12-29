@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/tidwall/gjson"
 )
 
 // page is one list, with its data and what the user did in it. Each list keeps its own, so
@@ -25,6 +26,8 @@ type page struct {
 	loadErr   error
 	all       []Row
 	titleWide int
+	// seen are the values of the loaded rows for the fields of the filter
+	seen      map[string][]string
 	nameWide  int
 	wide      []int // of the columns after the title
 	static    bool  // the rows are not from the server, e.g. the software of a device
@@ -252,6 +255,7 @@ func (p *page) setRows(rows []Row) {
 	p.all, p.loaded = rows, true
 	p.titleWide, p.nameWide = 0, 0
 	p.wide = make([]int, len(p.list.spec().cols))
+	p.learn(rows[max(0, len(rows)-2000):])
 	exists := map[string]bool{}
 	for _, row := range rows {
 		exists[row.ID] = true
@@ -275,6 +279,26 @@ func (p *page) setRows(rows []Row) {
 		}
 	}
 	p.applyFilter()
+}
+
+// learn remembers the values which can be chosen in the filter, also when a filter hides them later
+func (p *page) learn(rows []Row) {
+	const most = 40
+	for _, f := range p.list.spec().filter {
+		if f.path == "" {
+			continue
+		}
+		if p.seen == nil {
+			p.seen = map[string][]string{}
+		}
+		for _, row := range rows {
+			value := gjson.GetBytes(row.Doc, f.path).String()
+			if value != "" && value == clean(value) && len(p.seen[f.name]) < most && !slices.Contains(p.seen[f.name], value) {
+				p.seen[f.name] = append(p.seen[f.name], value)
+			}
+		}
+		slices.Sort(p.seen[f.name])
+	}
 }
 
 func (p *page) setSearch(text string) tea.Cmd {

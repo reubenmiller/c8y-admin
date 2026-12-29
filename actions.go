@@ -30,6 +30,8 @@ type action struct {
 	deletes    bool           // needs a mode which can delete
 	quiet      bool           // is only in the menu, not in the line with the keys
 	when       func(Row) bool // rows which can have it. The others are left out
+	why        string         // why a row can't have it
+	offered    bool           // the line with the keys only has it if the row can have it
 	do         func(m *model, rows []Row) tea.Cmd
 }
 
@@ -195,6 +197,9 @@ var ofDevice = action{key: "g", label: "Go to the device", kind: forOne, reads: 
 		name = gjson.GetBytes(row.Doc, "deviceName").String()
 	}
 	if name == "" {
+		name = gjson.GetBytes(row.Doc, "additionParents.references.0.managedObject.name").String() // of a service
+	}
+	if name == "" {
 		name = row.Source
 	}
 	m.openRow(devicesList, Row{ID: row.Source, Title: clean(name)}, overviewSection)
@@ -286,7 +291,7 @@ func actionsOf(l list) []action {
 			action{label: "Accept with a security token", kind: forOne, quiet: true, when: isValue("status", "PENDING_ACCEPTANCE"), do: acceptWithToken},
 			remove(l, []string{"deviceregistration", "delete", "--id", placeholder}, ""))
 	case servicesList:
-		add(ofDevice, editAction(l, "e"), remove(l, []string{"inventory", "delete", "--id", placeholder}, ""))
+		add(serviceAction, ofDevice, editAction(l, "e"), remove(l, []string{"inventory", "delete", "--id", placeholder}, ""))
 
 	case softwareList:
 		add(newPackage("software", l), newVersion("software", l, softwareVersionsList), editAction(l, "e"),
@@ -466,7 +471,11 @@ func (m *model) start(l list, a action, rows []Row) tea.Cmd {
 	}
 	if a.when != nil {
 		all := len(rows)
+		first := rows[0].Title
 		if rows = slices.DeleteFunc(slices.Clone(rows), not(a.when)); len(rows) == 0 {
+			if a.why != "" && all == 1 {
+				return m.notify(noticeInfo, first+" "+a.why)
+			}
 			return m.notify(noticeInfo, fmt.Sprintf("%s: not possible for %s", a.label, plural(all, l.noun())))
 		}
 	}
@@ -492,7 +501,13 @@ func (m *model) startKey(l list, key string, rows []Row) (tea.Cmd, bool) {
 // actionMenu shows everything which can be done with the rows
 func (m *model) actionMenu(l list, rows []Row) tea.Cmd {
 	var items []menuItem
+	if l == servicesList && m.session.canUpdate() {
+		items = m.serviceItems(rows)
+	}
 	for _, a := range actionsOf(l) {
+		if l == servicesList && a.key == serviceAction.key {
+			continue // each command has its own entry
+		}
 		if !m.canDo(a) || (a.kind != forNone && len(rows) == 0) || (a.kind == forOne && len(rows) > 1) {
 			continue
 		}
@@ -516,12 +531,18 @@ func (m *model) actionMenu(l list, rows []Row) tea.Cmd {
 		}
 		items = append(items, menuItem{key: a.key, label: a.label, note: note, do: func() tea.Cmd { return m.start(l, a, rows) }})
 	}
+	if len(items) == 0 && !m.session.canUpdate() {
+		return m.readOnly()
+	}
 	if len(items) == 0 {
 		return m.notify(noticeInfo, "Nothing can be done here")
 	}
 	title := "Actions"
 	if len(rows) > 0 {
 		title = quote(rows, l.noun())
+	}
+	if !m.session.canUpdate() {
+		title += " (read-only)" // so changes are missing
 	}
 	m.openMenu(title, items)
 	return nil

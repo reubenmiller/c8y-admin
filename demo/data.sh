@@ -18,8 +18,12 @@ rows 90 1 | quiet c8y operations create --device - --template \
 awk -F, 'NR <= 12 { print $6 }' "$WORK/joined.csv" | while read -r id; do
     for name in tedge-agent tedge-mapper-c8y mosquitto collectd; do
         status=up; [ "$name$((id % 4))" = collectd1 ] && status=down
+        # collectd can't be controlled, and mosquitto has its own command
+        can='"c8y_SupportedOperations":["c8y_ServiceCommand"],'
+        [ "$name" = collectd ] && can=
+        [ "$name" = mosquitto ] && can="$can"'"c8y_SupportedServiceCommands":["START","STOP","RESTART","RELOAD_CONFIG"],'
         c8y inventory children create --id "$id" --childType addition \
-            --data "{\"name\":\"$name\",\"type\":\"c8y_Service\",\"serviceType\":\"systemd\",\"status\":\"$status\"}" --force </dev/null >/dev/null
+            --data "{\"name\":\"$name\",\"type\":\"c8y_Service\",\"serviceType\":\"systemd\",$can\"status\":\"$status\"}" --force </dev/null >/dev/null
     done
 done &
 
@@ -32,6 +36,7 @@ done &
         done
     done <<LIST
 nano,apt,Small text editor,7.2 8.0 8.1
+htop,apk,Process viewer,3.3.0
 mosquitto,apt,MQTT broker,2.0.18 2.0.20
 tedge,apt,Agent for devices,1.4.2 1.5.0 1.5.1
 node-red,container,Flow editor,3.1.9 4.0.2

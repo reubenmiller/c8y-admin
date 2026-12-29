@@ -30,6 +30,10 @@ type formField struct {
 	check       func(string) error
 	options     []option
 
+	// path is where the value is in the JSON of a row, and known are the values of the loaded rows
+	path  string
+	known []string
+
 	from   list // only for rowsField
 	many   bool
 	picked []Row
@@ -157,6 +161,12 @@ func (m *model) formKey(key, text string) tea.Cmd {
 			return m.pickField(field, text)
 		}
 	default:
+		if by := map[string]int{"right": 1, "left": -1}[key]; by != 0 && len(field.known) > 0 {
+			// through the known values. Anything else can be typed
+			all := append([]string{""}, field.known...)
+			field.value = all[(max(0, slices.Index(all, field.value))+by+len(all))%len(all)]
+			return nil
+		}
 		if value, ok := editText(field.value, key, text); ok {
 			field.value = value
 		}
@@ -247,6 +257,12 @@ func (m *model) formLines(width int) []string {
 				hint := field.hint
 				if hint == "" && !field.needed {
 					hint = "optional"
+				}
+				if len(field.known) > 0 {
+					hint = "any"
+					if cursor {
+						hint = "← → " + clean(strings.Join(field.known, ", "))
+					}
 				}
 				value += subtle.Render(ansi.Truncate(hint, space-1, "…"))
 			}

@@ -508,11 +508,11 @@ func TestE2EDevices(t *testing.T) {
 	term.wait("▾ c8y_Firmware: {2}", "/ filter")
 	term.snap("22-json")
 	term.send("/software -url -.type\r")
-	term.wait("▾ c8y_SoftwareList: [48]", "▸ 0: {2 of 3}", "properties")
+	term.wait("▾ c8y_SoftwareList: [48]", "▸ 0: {3 of 4}", "properties")
 	term.waitGone("c8y_Firmware")
 	term.snap("30-filter")
-	term.send("\x1b[B\x1b[C\x1b[B") // the first package, open it, its name
-	term.wait("▾ 0: {2 of 3}")
+	term.send("\x1b[Bl\x1b[B") // the first package, open it, its name
+	term.wait("▾ 0: {3 of 4}")
 	term.send("p")
 	term.wait("Copied the path c8y_SoftwareList.0.name")
 	// the filter stays for the next device
@@ -520,7 +520,7 @@ func TestE2EDevices(t *testing.T) {
 	term.wait("─ Devices")
 	term.esc()
 	term.send("/pump 011\r\r8")
-	term.wait("─ Pump 011 ─", "/ software -url -.type", "▾ 0: {2 of 3}")
+	term.wait("─ Pump 011 ─", "/ software -url -.type", "▾ 0: {3 of 4}")
 	term.waitGone("c8y_Firmware")
 	if got := c8y(t, "inventory", "get", "--id", deviceID(t, "Pump 011"), "--select", "c8y_SoftwareList.0.name", "-o", "json"); !strings.Contains(got, `"alsa-utils"`) || strings.Contains(got, "bash") {
 		t.Errorf("the copied path does not work for --select: %s", got)
@@ -715,7 +715,7 @@ func TestE2EBulkAlarms(t *testing.T) {
 func TestE2ERepositoryAndInstall(t *testing.T) {
 	parallel(t)
 	term := openAdmin(t, "", "admin", "software")
-	term.wait("Software 4", "nano", "Small text editor")
+	term.wait("Software 5", "nano", "Small text editor")
 	term.send("/nano\r\r")
 	term.wait("Software versions 3", "8.1", "7.2")
 	term.snap("42-versions")
@@ -728,7 +728,7 @@ func TestE2ERepositoryAndInstall(t *testing.T) {
 	term.snap("43-new-software")
 	term.wait("Create the software e2e-tool?", "Type", "apt", "Apply y")
 	term.send("y")
-	term.wait("✓ Created the software e2e-tool", "Software 5")
+	term.wait("✓ Created the software e2e-tool", "Software 6")
 
 	term.send(":dev\r")
 	term.wait("Devices 100+")
@@ -888,6 +888,9 @@ func TestE2EAdministration(t *testing.T) {
 	term.send(":audit\r")
 	term.wait("Audit log", "User updated: The groups")
 	term.snap("55-audit")
+	if text := term.text(); strings.Index(text, "25 min ago") < 0 || strings.Index(text, "25 min ago") > strings.Index(text, "3 h ago") {
+		t.Errorf("the newest records are not first:\n%s", text)
+	}
 	term.send(":events\r")
 	term.wait("The cabinet was opened")
 	term.send(":operations\r")
@@ -962,6 +965,37 @@ func TestE2EDeviceSections(t *testing.T) {
 	term.wait("Go to the device", "Edit JSON")
 	term.snap("64-service-actions")
 	term.esc()
+	// the operation goes to the service, and its new status is read afterwards
+	term.send("/mosquitto\r")
+	term.wait("─ 1 ─╮", "start, stop, restart, rel")
+	term.send("s")
+	term.wait("Reload config")
+	term.send("stop\r")
+	term.wait("Stop mosquitto?")
+	term.send("y")
+	term.wait("successful")
+	term.snap("65-service-stopped")
+	term.esc()
+	term.wait("✕ mosquitto")
+	if got := strings.TrimSpace(c8y(t, "operations", "list", "--pageSize", "500", "--fragmentType", "c8y_ServiceCommand", "--select", "c8y_ServiceCommand.command,c8y_ServiceCommand.serviceName,status", "-o", "csv")); got != "STOP,mosquitto,SUCCESSFUL" {
+		t.Errorf("%q", got)
+	}
+	term.send("q")
+	term.waitExit()
+}
+
+// The types of the packages can be chosen, and the server filters them
+func TestE2EFilterSoftwareByType(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin", "software")
+	term.wait("mosquitto", "node-red")
+	term.send("f")
+	term.wait("Show only", "apk, apt, container")
+	term.send("\x1b[C")
+	term.wait("Type          apk")
+	term.send("\r")
+	term.wait("type apk", "Software 1 ")
+	term.snap("66-software-of-a-type")
 	term.send("q")
 	term.waitExit()
 }

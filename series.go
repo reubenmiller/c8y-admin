@@ -55,8 +55,18 @@ func seriesItems(docs [][]byte) []Item {
 }
 
 func number(v float64) string {
-	if math.Abs(v) >= 1e6 || (v != 0 && math.Abs(v) < 1e-3) {
+	if math.Abs(v) >= 1e15 || (v != 0 && math.Abs(v) < 1e-3) {
 		return strconv.FormatFloat(v, 'g', 5, 64)
+	}
+	if math.Abs(v) >= 1e6 {
+		digits := strconv.FormatFloat(math.Abs(v), 'f', 0, 64)
+		for i := len(digits) - 3; i > 0; i -= 3 {
+			digits = digits[:i] + "," + digits[i:]
+		}
+		if v < 0 {
+			digits = "-" + digits
+		}
+		return digits
 	}
 	return strings.TrimSuffix(strings.TrimRight(strconv.FormatFloat(v, 'f', 3, 64), "0"), ".")
 }

@@ -109,6 +109,7 @@ type model struct {
 	item    Item
 	// treeStates has the filter and the folds of each kind of JSON
 	treeStates map[string]*treeState
+	builtIn    bool // show the built-in fields in the JSON
 	itemTree   tree
 	copyText   func(string) tea.Cmd
 	resting    bool
@@ -707,6 +708,7 @@ func (m *model) askFilter() tea.Cmd {
 	}
 	for i := range fields {
 		fields[i].value = p.filter[fields[i].name]
+		fields[i].known = p.seen[fields[i].name]
 		if fields[i].kind == rowsField && p.only != nil {
 			fields[i].picked = []Row{{ID: p.only.ID, Title: p.only.Label()}}
 		}

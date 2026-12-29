@@ -1042,7 +1042,7 @@ func TestCommandText(t *testing.T) {
 }
 
 func TestTextOfTheTenantCanNotControlTheTerminal(t *testing.T) {
-	if got := clean("a\x1b[2Jb\x07\r\nc\u202e"); got != "abc" {
+	if got := clean("a\x1b[2Jb\x07\r\nc\u202e"); got != "ab c" {
 		t.Errorf("%q", got)
 	}
 }

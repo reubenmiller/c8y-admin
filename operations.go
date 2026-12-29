@@ -123,7 +123,9 @@ func (m *model) operationMenu() []menuItem {
 func (m *model) removeSoftware() tea.Cmd {
 	target := m.opTarget
 	installed := func(device Row) []gjson.Result { return gjson.GetBytes(device.Doc, "c8y_SoftwareList").Array() }
-	key := func(item gjson.Result) string { return item.Get("name").String() + "\n" + item.Get("version").String() }
+	key := func(item gjson.Result) string {
+		return item.Get("name").String() + "\n" + item.Get("version").String() + "\n" + item.Get("softwareType").String()
+	}
 	var rows []Row
 	at := map[string]int{}
 	for _, device := range target.rows {
@@ -132,7 +134,7 @@ func (m *model) removeSoftware() tea.Cmd {
 			if !ok {
 				i = len(rows)
 				at[key(item)] = i
-				rows = append(rows, Row{ID: key(item), Title: text(item, "name"), Name: text(item, "version"), Doc: []byte("0")})
+				rows = append(rows, Row{ID: key(item), Title: text(item, "name"), Name: strings.TrimSpace(text(item, "version") + "  " + text(item, "softwareType")), Doc: []byte("0")})
 			}
 			n, _ := strconv.Atoi(string(rows[i].Doc))
 			rows[i].Doc = []byte(strconv.Itoa(n + 1))
@@ -154,7 +156,11 @@ func (m *model) removeSoftware() tea.Cmd {
 			var entries []any
 			for _, item := range installed(device) {
 				if slices.ContainsFunc(picked, func(r Row) bool { return r.ID == key(item) }) {
-					entries = append(entries, map[string]string{"name": item.Get("name").String(), "version": item.Get("version").String(), "action": "delete"})
+					entry := map[string]string{"name": item.Get("name").String(), "version": item.Get("version").String(), "action": "delete"}
+					if kind := item.Get("softwareType").String(); kind != "" {
+						entry["softwareType"] = kind
+					}
+					entries = append(entries, entry)
 				}
 			}
 			if len(entries) == 0 {
@@ -334,13 +340,13 @@ func (m *model) operationsSent(j *job) tea.Cmd {
 	if missing > 0 || err != nil {
 		j.state = jobFailed
 		if missing > 0 && err != nil {
-			j.problems = append(j.problems, "Look at the operations of these devices before you try again, as one could have been created")
+			j.problems = append(j.problems, "Look at the operations of these "+j.list.noun()+"s before you try again, as one could have been created")
 		}
-		note = m.notify(noticeError, fmt.Sprintf("Not sent to %s. Press c for details", plural(missing, "device")))
+		note = m.notify(noticeError, fmt.Sprintf("Not sent to %s. Press c for details", plural(missing, j.list.noun())))
 	}
 	m.othersOld(j.list)
 	for _, s := range j.sent {
-		m.outdated(devicesList, s.row.ID)
+		m.outdated(j.list, s.row.ID)
 	}
 	j.followUntil = m.now().Add(followTime)
 	if len(j.sent) > 0 && m.popup == noPopup {
@@ -389,7 +395,7 @@ func (m *model) statusRead(msg statusMsg) tea.Cmd {
 		for i := range j.sent {
 			if item.ID != "" && j.sent[i].item.ID == item.ID {
 				if j.sent[i].item.Status != item.Status {
-					m.outdated(devicesList, j.sent[i].row.ID)
+					m.outdated(j.list, j.sent[i].row.ID)
 				}
 				j.sent[i].item = item
 			}
@@ -398,8 +404,12 @@ func (m *model) statusRead(msg statusMsg) tea.Cmd {
 	if j.unfinished() > 0 {
 		return m.poll(j)
 	}
+	var after tea.Cmd
+	if j.list == servicesList {
+		after = m.servicesOld()
+	}
 	if m.popup == resultPopup && m.result == j {
-		return nil // it is on the screen
+		return after // it is on the screen
 	}
 	failed := 0
 	for _, s := range j.sent {
@@ -409,14 +419,17 @@ func (m *model) statusRead(msg statusMsg) tea.Cmd {
 	}
 	label := j.commands[0].Label
 	if failed > 0 {
-		return m.notify(noticeError, fmt.Sprintf("%s: failed on %d of %s. Press c for details", label, failed, plural(len(j.sent), "device")))
+		return tea.Batch(after, m.notify(noticeError, fmt.Sprintf("%s: failed on %d of %s. Press c for details", label, failed, plural(len(j.sent), j.list.noun()))))
 	}
-	return m.notify(noticeGood, fmt.Sprintf("%s: successful on %s   c shows the details", label, plural(len(j.sent), "device")))
+	return tea.Batch(after, m.notify(noticeGood, fmt.Sprintf("%s: successful on %s   c shows the details", label, plural(len(j.sent), j.list.noun()))))
 }
 
 func (m *model) resultKey(key string) tea.Cmd {
 	switch key {
 	case "s":
+		if m.result.list == servicesList {
+			return nil
+		}
 		rows := make([]Row, 0, len(m.result.sent))
 		for _, s := range m.result.sent {
 			rows = append(rows, s.row)

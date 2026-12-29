@@ -10,6 +10,7 @@ It covers what is used most in Device management and Administration of the web U
 | | groups, smart groups | open their devices, create, edit, delete, send a bulk operation to a group, save the filter of the devices as a smart group |
 | | alarms, events | acknowledge, clear, set active again, change the severity, delete events |
 | | operations, bulk operations | cancel, send again, see the progress |
+| | services of a device | start, stop, restart and own commands, edit, delete |
 | | registration | register several devices at once, accept, delete |
 | Repository | software, firmware and their versions, configuration, device profiles, files | create, upload, edit, delete |
 | Users | users, device users | create, change groups, enable, disable, reset the password, delete |
@@ -64,7 +65,7 @@ c8y extensions delete admin
 | `1` to `4` | devices, repository, users, tenant. Each opens the list you used last |
 | `tab`, `←`, `→` | next and previous list |
 | `/` | search. Enter keeps it, escape clears it |
-| `f` | filter, e.g. alarms by severity, or users by group |
+| `f` | filter, e.g. alarms by severity, or software by type. `←` and `→` choose a type of the loaded rows, and `*` is a wildcard |
 | enter | open the row: the page of a device, the devices of a group, the versions of a software, the permissions of a role |
 | `space`, `a`, `A` | select a row, all loaded rows, all matches on the server |
 | `e` | edit the JSON or the value. For users, applications, certificates and features: enable |
@@ -82,6 +83,7 @@ Without a selection, the row at the cursor is used. The most important keys of a
 |---|---|
 | Devices | `s` shell command, `o` operation, `+` add to a group, `-` remove from a group |
 | Groups | `o` bulk operation |
+| Services | `s` start, stop, restart or what else the service offers, `g` go to the device |
 | Alarms | `m` acknowledge, `l` clear, `g` go to the device |
 | Operations | `l` cancel, `t` send again, `g` go to the device |
 | Registration | `m` accept |
@@ -102,11 +104,12 @@ On the page of a device, `tab` or `1` to `8` go to another part, enter shows a w
 
 ### Read JSON
 
-The JSON is a tree. Links to other objects, long lists and the entries of lists start folded, and a folded line shows what is inside.
+The JSON is a tree. Long lists and the entries of lists start folded, and a folded line shows what is inside.
 
 | Key | |
 |---|---|
-| enter, `←`, `→` | fold and unfold. `←` also goes to the property around it |
+| enter, `h`, `l` | fold and unfold. `h` also goes to the property around it. Where the JSON is not a section of a page, `←` and `→` do the same |
+| `b` | show or hide the built-in fields: the links to parents, children and the object itself. They are hidden at first |
 | `z` | fold everything, again to unfold everything |
 | `/` | filter. Enter keeps it, escape clears it |
 | `-` | hide the property at the cursor. In a list, it is hidden in all entries |
@@ -139,6 +142,8 @@ After you save and close it, a dialog shows what is different. Only the changed 
 The result opens when the operations are sent, and is updated for up to 10 minutes. You can close it and go on: a message appears at the end, and `c` shows the output again. An operation can't be undone.
 
 The dialog warns if a device is not available, or does not list the operation as supported.
+
+A service offers its commands if it lists `c8y_ServiceCommand` in its `c8y_SupportedOperations`. Without `c8y_SupportedServiceCommands`, these are start, stop and restart. The operation is sent to the service itself, as in the web UI.
 
 On a group, `o` creates a bulk operation. It asks when to start, and how long to wait between two devices.
 

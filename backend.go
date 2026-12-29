@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -94,6 +95,8 @@ var errGone = errors.New("it does not exist (any more)")
 type tenantBackend struct {
 	ext    *extsdk.Context
 	client *api.Client
+	// auditForward is true if the server has the newest audit records first without revert
+	auditForward atomic.Bool
 }
 
 func newTenantBackend(ext *extsdk.Context) (*tenantBackend, error) {
@@ -288,6 +291,8 @@ func errorMessages(stderr string) []string {
 
 // clean removes everything from a value of the tenant which could control the terminal
 func clean(s string) string {
+	// words of two lines must not become one word
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\t", " ").Replace(s)
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return -1

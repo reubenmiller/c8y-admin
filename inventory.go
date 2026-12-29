@@ -87,8 +87,10 @@ func (q Query) conditions() []string {
 	if value := q.Filter["alarms"]; value != "" {
 		parts = append(parts, "c8y_ActiveAlarmsStatus."+value+" gt 0")
 	}
-	if value := q.Filter["type"]; value != "" {
-		parts = append(parts, "type eq '"+strings.ReplaceAll(value, "'", "''")+"'")
+	for _, f := range q.List.spec().filter {
+		if value := q.Filter[f.name]; f.path != "" && value != "" {
+			parts = append(parts, f.path+" eq '"+strings.ReplaceAll(value, "'", "''")+"'")
+		}
 	}
 	for _, word := range strings.Fields(q.Text) {
 		word = strings.ReplaceAll(word, "'", "''")
@@ -132,6 +134,7 @@ type Item struct {
 	Time     time.Time
 	Doc      []byte
 	Value    string    // the last value of a series, or the version of a software
+	Kind     string    // the type of a software
 	Values   []float64 // the newest first
 }
 
@@ -146,14 +149,33 @@ func (b *tenantBackend) Find(q Query) ([]Row, bool, error) {
 	defer cancel()
 	if q.List.grid() {
 		path, params := q.request(b.ext.Tenant, time.Now())
+		if q.List == auditList && b.auditForward.Load() {
+			params.Del("revert")
+		}
 		body, err := b.get(ctx, path, params)
 		if err != nil {
 			return nil, false, err
 		}
 		docs := documents(q.List, body)
+		if q.List == auditList && q.Page == 1 && oldestFirst(docs) {
+			// servers differ in what revert means for audit records, so the order is checked
+			b.auditForward.Store(!b.auditForward.Load())
+			if b.auditForward.Load() {
+				params.Del("revert")
+			} else {
+				params.Set("revert", "true")
+			}
+			if body, err = b.get(ctx, path, params); err != nil {
+				return nil, false, err
+			}
+			docs = documents(q.List, body)
+		}
 		rows := make([]Row, 0, len(docs))
 		for _, doc := range docs {
 			rows = append(rows, makeRow(q.List, doc))
+		}
+		if q.List == optionsList {
+			slices.SortStableFunc(rows, func(a, b Row) int { return strings.Compare(strings.ToLower(a.ID), strings.ToLower(b.ID)) })
 		}
 		if q.List == bulkOperationsList {
 			b.nameGroups(ctx, rows)
@@ -176,6 +198,13 @@ func (b *tenantBackend) Find(q Query) ([]Row, bool, error) {
 		rows = append(rows, inventoryRow(q.List, item.Bytes()))
 	}
 	return rows, len(items) >= q.Size, nil
+}
+
+func oldestFirst(docs [][]byte) bool {
+	if len(docs) < 2 {
+		return false
+	}
+	return when(gjson.ParseBytes(docs[0]), "time").Before(when(gjson.ParseBytes(docs[len(docs)-1]), "time"))
 }
 
 // nameGroups shows the names of the groups instead of their ids, if they can be read

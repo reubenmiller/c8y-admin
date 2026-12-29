@@ -109,6 +109,9 @@ func options(values ...string) []option {
 var timeField = formField{name: "since", label: "Time", kind: choiceField, options: []option{
 	{anyValue, "any time"}, {"1h", "last hour"}, {"24h", "last 24 hours"}, {"168h", "last 7 days"}, {"720h", "last 30 days"}}}
 
+// deviceTypeField is the type of the devices for which a package or configuration is made
+var deviceTypeField = formField{name: "deviceType", label: "Device type", path: "c8y_Filter.type"}
+
 var specs = map[list]*listSpec{
 	devicesList: {arg: "devices", title: "Devices", noun: "device", cols: []string{"Device", "Type", "Active alarms"},
 		hint: "name, type, serial number or id", in: "group", edits: "inventory",
@@ -116,7 +119,7 @@ var specs = map[list]*listSpec{
 			{name: "group", label: "Group", kind: rowsField, from: deviceGroupsList},
 			{name: "availability", label: "Availability", kind: choiceField, options: append([]option{{anyValue, "all"}}, options("AVAILABLE", "UNAVAILABLE", "MAINTENANCE")...)},
 			{name: "alarms", label: "Active alarms", kind: choiceField, options: append([]option{{anyValue, "all"}}, options("critical", "major", "minor", "warning")...)},
-			{name: "type", label: "Type"},
+			{name: "type", label: "Type", path: "type"},
 		}},
 	deviceGroupsList: {arg: "groups", title: "Groups", noun: "device group", cols: []string{"Group", "Type", "ID"},
 		hint: "name, type or id", edits: "inventory"},
@@ -129,7 +132,7 @@ var specs = map[list]*listSpec{
 		filter: []formField{
 			{name: "status", label: "Status", kind: choiceField, value: openState, options: append([]option{{openState, "open"}, {anyValue, "all"}}, options("ACTIVE", "ACKNOWLEDGED", "CLEARED")...)},
 			{name: "severity", label: "Severity", kind: choiceField, options: append([]option{{anyValue, "all"}, {"CRITICAL,MAJOR", "critical and major"}}, options("CRITICAL", "MAJOR", "MINOR", "WARNING")...)},
-			{name: "type", label: "Type"}, timeField},
+			{name: "type", label: "Type", path: "type"}, timeField},
 		row: func(doc gjson.Result) Row {
 			count := text(doc, "count")
 			if count == "1" {
@@ -144,7 +147,7 @@ var specs = map[list]*listSpec{
 		}},
 	eventsList: {arg: "events", title: "Events", noun: "event", cols: []string{"Event", "Device", "Type", "Time"},
 		hint: "text, type or device", path: "/event/events", key: "events", doc: "/event/events/", in: "device", inFlag: "source",
-		filter: []formField{{name: "type", label: "Type"}, timeField},
+		filter: []formField{{name: "type", label: "Type", path: "type"}, timeField},
 		row: func(doc gjson.Result) Row {
 			return Row{Title: text(doc, "text"), Source: source(doc), Time: when(doc, "time"), Cells: []string{sourceName(doc), text(doc, "type"), ""}}
 		}},
@@ -185,26 +188,35 @@ var specs = map[list]*listSpec{
 			return Row{Title: text(doc, "id"), State: strings.ToLower(text(doc, "status")), Time: when(doc, "creationTime"),
 				Cells: []string{strings.ToLower(strings.ReplaceAll(text(doc, "status"), "_", " ")), text(doc, "type"), ""}}
 		}},
-	servicesList: {arg: "services", title: "Services", noun: "service", cols: []string{"Service", "Type", "Status", "Updated"},
-		typed: "c8y_Service", edits: "inventory", in: "device", row: func(doc gjson.Result) Row {
+	servicesList: {arg: "services", title: "Services", noun: "service", cols: []string{"Service", "Type", "Status", "Actions", "Updated"},
+		typed: "c8y_Service", edits: "inventory", in: "device",
+		filter: []formField{{name: "status", label: "Status", path: "status"}, {name: "type", label: "Type", path: "serviceType"}},
+		row: func(doc gjson.Result) Row {
+			var actions []string
+			for _, command := range serviceCommands([]byte(doc.Raw)) {
+				actions = append(actions, strings.ToLower(commandName(command)))
+			}
 			return Row{Title: text(doc, "name"), State: strings.ToLower(text(doc, "status")), Time: when(doc, "lastUpdated"),
-				Cells: []string{text(doc, "serviceType"), strings.ToLower(text(doc, "status")), ""}}
+				Source: text(doc, "additionParents.references.0.managedObject.id"),
+				Cells:  []string{text(doc, "serviceType"), strings.ToLower(text(doc, "status")), strings.Join(actions, ", "), ""}}
 		}},
 
 	softwareList: {arg: "software", title: "Software", noun: "software package", cols: []string{"Software", "Type", "Device type", "Description"},
-		typed: "c8y_Software", edits: "inventory", row: repositoryRow},
+		filter: []formField{{name: "type", label: "Type", path: "softwareType"}, deviceTypeField},
+		typed:  "c8y_Software", edits: "inventory", row: repositoryRow},
 	firmwareList: {arg: "firmware", title: "Firmware", noun: "firmware package", cols: []string{"Firmware", "Type", "Device type", "Description"},
-		typed: "c8y_Firmware", edits: "inventory", row: repositoryRow},
+		filter: []formField{deviceTypeField}, typed: "c8y_Firmware", edits: "inventory", row: repositoryRow},
 	softwareVersionsList: {arg: "software-versions", title: "Software versions", noun: "software version", cols: []string{"Version", "Software", "Address", "Created"},
 		typed: "c8y_SoftwareBinary", in: "software", edits: "inventory", row: versionRow},
 	firmwareVersionsList: {arg: "firmware-versions", title: "Firmware versions", noun: "firmware version", cols: []string{"Version", "Firmware", "Address", "Created"},
 		typed: "c8y_FirmwareBinary", in: "firmware", edits: "inventory", row: versionRow},
 	configurationList: {arg: "configuration", title: "Configuration", noun: "configuration", cols: []string{"Configuration", "Type", "Device type", "Updated"},
-		typed: "c8y_ConfigurationDump", edits: "inventory", row: func(doc gjson.Result) Row {
+		filter: []formField{{name: "type", label: "Type", path: "configurationType"}, {name: "deviceType", label: "Device type", path: "deviceType"}},
+		typed:  "c8y_ConfigurationDump", edits: "inventory", row: func(doc gjson.Result) Row {
 			return Row{Title: text(doc, "name"), Time: when(doc, "lastUpdated"), Cells: []string{text(doc, "configurationType"), text(doc, "deviceType"), ""}}
 		}},
 	profilesList: {arg: "device-profiles", title: "Device profiles", noun: "device profile", cols: []string{"Device profile", "Device type", "Updated"},
-		typed: "c8y_Profile", edits: "inventory", row: func(doc gjson.Result) Row {
+		filter: []formField{deviceTypeField}, typed: "c8y_Profile", edits: "inventory", row: func(doc gjson.Result) Row {
 			return Row{Title: text(doc, "name"), Time: when(doc, "lastUpdated"), Cells: []string{text(doc, "c8y_Filter.type"), ""}}
 		}},
 	filesList: {arg: "files", title: "Files", noun: "file", cols: []string{"File", "Type", "Size", "Owner", "Updated"},
@@ -232,6 +244,8 @@ var specs = map[list]*listSpec{
 		}},
 
 	applicationsList: {arg: "applications", title: "Applications", noun: "application", cols: []string{"Application", "Type", "Availability", "Version", "Owner"},
+		filter: []formField{{name: "type", label: "Type", kind: choiceField, options: append([]option{{anyValue, "all"}}, options("HOSTED", "MICROSERVICE", "EXTERNAL")...)},
+			{name: "availability", label: "Availability", kind: choiceField, options: append([]option{{anyValue, "all"}}, options("MARKET", "PRIVATE", "SHARED")...)}},
 		path: "/application/applications", key: "applications", doc: "/application/applications/",
 		row: func(doc gjson.Result) Row {
 			version := text(doc, "manifest.version")
@@ -275,7 +289,7 @@ var specs = map[list]*listSpec{
 		hint: "text, user or type", path: "/audit/auditRecords", key: "auditRecords", doc: "/audit/auditRecords/",
 		filter: []formField{{name: "type", label: "Type", kind: choiceField, options: []option{{anyValue, "all"}, {"Alarm", "alarm"}, {"Application", "application"},
 			{"Inventory", "inventory"}, {"Operation", "operation"}, {"Option", "option"}, {"Tenant", "tenant"}, {"TenantAuth", "login"}, {"User", "user"}}},
-			{name: "user", label: "User"}, timeField},
+			{name: "user", label: "User", path: "user"}, timeField},
 		row: func(doc gjson.Result) Row {
 			title := text(doc, "activity")
 			if more := text(doc, "text"); more != "" && more != title {
@@ -357,7 +371,9 @@ func listNames() []string {
 
 // ---- rows ----
 
-func text(doc gjson.Result, path string) string { return clean(doc.Get(path).String()) }
+func text(doc gjson.Result, path string) string {
+	return strings.TrimSpace(clean(doc.Get(path).String()))
+}
 
 func when(doc gjson.Result, path string) time.Time {
 	at, _ := time.Parse(time.RFC3339, doc.Get(path).String())
@@ -454,6 +470,12 @@ func (q Query) request(tenant string, now time.Time) (string, url.Values) {
 			params.Set("withSourceAssets", "true")
 			params.Set("withSourceDevices", "true")
 		}
+	}
+	if q.List == auditList {
+		// the newest first, which needs a range of time. Find checks if this is what comes
+		params.Set("revert", "true")
+		params.Set("dateFrom", "1970-01-01T00:00:00Z")
+		params.Set("dateTo", now.Add(time.Hour).UTC().Format(time.RFC3339))
 	}
 	for name, value := range q.Filter {
 		if value == anyValue {
