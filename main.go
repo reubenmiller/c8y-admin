@@ -70,12 +70,16 @@ func run(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// version is set by the release build
+var version = "dev"
+
 func main() {
 	root := extsdk.NewRootCommand("c8y-admin")
 	root.Use = "c8y-admin [list]"
 	root.Short = "Full-screen administration of devices, users and the tenant"
 	root.Long = root.Short + "\n\nLists: " + strings.Join(listNames(), ", ")
 	root.Args = cobra.MaximumNArgs(1)
+	root.Version = version
 	root.ValidArgs = listNames()
 	root.RunE = run
 	extsdk.Execute(root)

@@ -1,6 +1,6 @@
 # c8y-admin
 
-A full-screen administration for Cumulocity in the terminal, as an extension for [go-c8y-cli](https://github.com/reubenmiller/go-c8y-cli). There is no release yet: build it yourself, see below.
+A full-screen administration for Cumulocity in the terminal, as an extension for [go-c8y-cli](https://github.com/reubenmiller/go-c8y-cli).
 
 It covers what is used most in Device management and Administration of the web UI:
 
@@ -43,21 +43,35 @@ This needs Go and no tenant. It builds c8y and the fake server (their versions a
 
 ## Use it with your own session
 
-It works with c8y v2.60.0 and the v3 beta. An extension is shared by both. Activate a session with `set-session` first, then:
+It works with c8y v2.60.0 and the v3 beta. An extension is shared by both.
 
 ```bash
-go build -o bin/c8y-admin . && c8y extensions install .
+c8y extensions install reubenmiller/c8y-admin
 ```
+
+Activate a session with `set-session` first. It is a good idea to start read-only:
 
 ```bash
 c8y --sessionMode prod admin
 ```
 
-This starts it read-only, and `c8y admin alarms` opens a list directly. Without `--sessionMode prod` it uses the mode of the session. The installed extension points to this folder, so build again after a change. To remove it:
+`c8y admin alarms` opens a list directly. Without `--sessionMode prod` it uses the mode of the session. `c8y admin --version` shows the installed version. To update or remove it:
+
+```bash
+c8y extensions update admin
+```
 
 ```bash
 c8y extensions delete admin
 ```
+
+### Build it yourself
+
+```bash
+go build -o bin/c8y-admin . && c8y extensions install .
+```
+
+The installed extension then points to this folder, so build again after a change.
 
 ## Keys
 
