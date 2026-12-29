@@ -639,18 +639,23 @@ sed 's/"interval": 30/"interval": 12345678901234567/; s/"Gateway 124"/"Gateway '
 	}
 	term.send("q")
 	term.waitExit()
-	if left := leftFiles(t); len(left) > 0 {
-		t.Errorf("temporary files are left: %v", left)
-	}
+	leftFiles(t, "edit.json", "Gateway 124")
 }
 
-func leftFiles(t *testing.T) []string {
+// leftFiles looks for temporary files of a test. Other tests, and an open "c8y admin", have some too
+func leftFiles(t *testing.T, name, content string) {
 	t.Helper()
-	found, err := filepath.Glob(filepath.Join(os.TempDir(), "c8y-admin-*", "edit.json"))
-	if err != nil {
-		t.Fatal(err)
+	for _, pattern := range []string{"c8y-admin-*/", "c8y-admin-*/*/"} {
+		files, err := filepath.Glob(filepath.Join(os.TempDir(), pattern+name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if text, _ := os.ReadFile(file); strings.Contains(string(text), content) {
+				t.Errorf("a temporary file is left: %s", file)
+			}
+		}
 	}
-	return found
 }
 
 // count runs a list command of c8y and returns the number of rows
@@ -979,12 +984,7 @@ func TestE2EConfiguration(t *testing.T) {
 	term.snap("73-events")
 	term.send("q")
 	term.waitExit()
-	files, _ := filepath.Glob(filepath.Join(os.TempDir(), "c8y-admin-*", "*", "tedge.toml"))
-	for _, file := range files {
-		if text, _ := os.ReadFile(file); strings.Contains(string(text), "Valve 102") {
-			t.Errorf("a temporary file is left: %s", file)
-		}
-	}
+	leftFiles(t, "tedge.toml", "Valve 102")
 }
 
 // All sections of the page of a device
