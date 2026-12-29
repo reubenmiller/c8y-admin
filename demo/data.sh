@@ -9,6 +9,9 @@ quiet() { "$@" --force --workers 10 >/dev/null; }
 
 rows 30 40 | quiet c8y measurements create --device - --type demo_Environment --template \
     "{time: _.Now('-' + (input.value.n * 9 + 1) + 'min'), c8y_Temperature: {T: {value: 20 + input.value.d % 5 + std.round(60 * std.sin(input.value.n / 5 + input.value.d)) / 10, unit: 'C'}}, demo_Pressure: {inlet: {value: 4 + std.round(100 * std.cos(input.value.n / 9)) / 100, unit: 'bar'}, outlet: {value: 3.2 + (input.value.n * 7 % 11) / 20, unit: 'bar'}}}" &
+# a week for the first three devices, one value in 30 minutes, with a day without values
+rows 3 336 | awk -F'"n":' '{ n = $2 + 0; if (n >= 12 && !(n >= 100 && n < 148)) print }' | quiet c8y measurements create --device - --type demo_Environment --template \
+    "{time: _.Now('-' + (input.value.n * 30) + 'min'), c8y_Temperature: {T: {value: 20 + input.value.d % 5 + std.round(50 * std.sin(input.value.n / 8) + 10 * std.sin(input.value.n * 2)) / 10, unit: 'C'}}, demo_Pressure: {inlet: {value: 4 + std.round(100 * std.cos(input.value.n / 20)) / 100, unit: 'bar'}, outlet: {value: 3.2 + (input.value.n * 7 % 11) / 20, unit: 'bar'}}}" &
 rows 80 3 | quiet c8y events create --device - --template \
     "local kind = ['demo_Door', 'c8y_LocationUpdate', 'demo_Login'][input.value.n]; {type: kind, text: {demo_Door: 'The cabinet was opened', c8y_LocationUpdate: 'The position was updated', demo_Login: 'Local login of the user service'}[kind], time: _.Now('-' + (input.value.d * 7 + input.value.n * 41) + 'min')}" &
 rows 90 1 | quiet c8y operations create --device - --template \

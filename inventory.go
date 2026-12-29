@@ -139,7 +139,9 @@ type Item struct {
 	Value    string    // the last value of a series, or the version of a software
 	Kind     string    // the type of a software
 	Values   []float64 // the newest first
-	Level    int       // of a child device: 0 is directly below the device
+	// Fragment and Series of a series of measurements, as they are in the JSON
+	Fragment, Series string
+	Level            int // of a child device: 0 is directly below the device
 }
 
 // Activity is what happens on a device

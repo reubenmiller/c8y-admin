@@ -41,6 +41,8 @@ func (m *model) View() tea.View {
 	m.zones = nil
 	lines := m.tabLines()
 	switch {
+	case m.chartShown():
+		lines = append(lines, m.chartFrame()...)
 	case m.focus == onPage:
 		lines = append(append(lines, m.pageFrame()...), m.operationsPanel()...)
 	case m.split():
@@ -221,7 +223,7 @@ func (m *model) listFrame(width int) []string {
 		}
 		f.title += "  " + fg(t.accent).Bold(true).Render(text)
 	}
-	f.right = fg(t.subtle).Render(count)
+	f.right = m.liveLabel(p) + fg(t.subtle).Render(count)
 	if p.loading || p.searching {
 		f.right = m.spinner() + " " + f.right
 	}
@@ -474,8 +476,11 @@ func (m *model) gridRow(p *page, i int, widths []int, words []string, width int)
 		mark = base.Foreground(t.accent).Bold(true).Render(symYes + " ")
 		text = text.Bold(true)
 	}
-	if p.stale() {
+	if p.stale() || p.isGone(row.ID) {
 		text = subtle
+	}
+	if !p.isMarked(row.ID) && m.isFresh(p, row.ID) {
+		mark = base.Foreground(t.info).Render("• ")
 	}
 	icon, style := m.statusIcon(row.State)
 	if p.tree() && row.State == "" {
@@ -1006,6 +1011,9 @@ func (m *model) keyLine(y int) string {
 		if m.session.canUpdate() && m.file.config {
 			keys = append([]string{"e", "edit and send"}, keys...)
 		}
+	case m.popup == noPopup && m.chartShown():
+		keys = []string{"t", "period", "←", "earlier", "→", "later", "+", "zoom in", "-", "zoom out", "↑↓", "series", "y", "copy", "x", "actions"}
+		last = []string{"esc", "back", "?", "help"}
 	case m.focus == onPage && m.open.typing:
 		keys, last = []string{"type", "name, version or type", "enter", "keep", "esc", "clear", "↑↓", "move"}, nil
 	case m.popup == resultPopup:
@@ -1072,6 +1080,11 @@ func (m *model) keyLine(y int) string {
 		if len(p.list.spec().filter) > 0 || !p.list.remote() {
 			keys = append(keys, "f", "filter")
 		}
+		if p.list.live() && p.paused {
+			keys = append(keys, "R", "continue")
+		} else if p.list.live() {
+			keys = append(keys, "R", "pause")
+		}
 		if len(m.jobs) > 0 {
 			if m.canUndo() {
 				keys = append(keys, "u", "undo")
@@ -1092,7 +1105,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"L", "p", "w", "y", "-", "+", "z", "E", "A", "D", "g", "f", "c", "↑↓", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
+	for _, key := range []string{"L", "p", "w", "y", "-", "+", "z", "E", "A", "D", "g", "f", "c", "↑↓", "t", "u", "R", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}

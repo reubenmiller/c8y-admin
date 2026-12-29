@@ -14,10 +14,11 @@ import (
 // and a small chart of the values before
 func seriesItems(docs [][]byte) []Item {
 	type series struct {
-		name, unit string
-		at         time.Time
-		values     []float64 // the newest first
-		doc        []byte
+		fragment, series string // as they are in the JSON, for requests
+		name, unit       string
+		at               time.Time
+		values           []float64 // the newest first
+		doc              []byte
 	}
 	var all []*series
 	known := map[string]*series{}
@@ -32,10 +33,11 @@ func seriesItems(docs [][]byte) []Item {
 				if point.Get("value").Type != gjson.Number {
 					return true
 				}
-				key := clean(fragment.String() + "." + name.String())
+				key := fragment.String() + "\x00" + name.String()
 				s := known[key]
 				if s == nil {
-					s = &series{name: key, unit: text(point, "unit"), at: at, doc: doc}
+					s = &series{fragment: fragment.String(), series: name.String(), name: clean(fragment.String() + "." + name.String()),
+						unit: text(point, "unit"), at: at, doc: doc}
 					known[key] = s
 					all = append(all, s)
 				}
@@ -48,7 +50,7 @@ func seriesItems(docs [][]byte) []Item {
 	slices.SortStableFunc(all, func(a, b *series) int { return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name)) })
 	var items []Item
 	for _, s := range all {
-		items = append(items, Item{ID: s.name, Title: s.name, Time: s.at, Doc: s.doc,
+		items = append(items, Item{ID: s.fragment + "\x00" + s.series, Fragment: s.fragment, Series: s.series, Title: s.name, Time: s.at, Doc: s.doc,
 			Value: strings.TrimSpace(number(s.values[0]) + " " + s.unit), Values: s.values})
 	}
 	return items

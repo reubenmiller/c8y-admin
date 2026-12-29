@@ -62,6 +62,8 @@ type sectionSpec struct {
 
 func (s section) spec() sectionSpec {
 	switch s {
+	case measurementsSection:
+		return measurementsSpec()
 	case configurationSection:
 		return sectionSpec{empty: "The device does not list its configurations (c8y_SupportedConfigurations)",
 			read: readConfigurations, line: (*model).configLine, menu: (*model).configMenu, slow: true}
@@ -368,7 +370,7 @@ func (m *model) softwareFilter(x, y, width int) string {
 
 // operationsHeight is the height of the panel with its border, or 0 if it is not shown
 func (m *model) operationsHeight() int {
-	if m.focus != onPage || m.open.key.list != devicesList || m.hideOperations || m.open.section == operationsSection {
+	if m.focus != onPage || m.open.key.list != devicesList || m.hideOperations || m.open.section == operationsSection || m.chartShown() {
 		return 0
 	}
 	switch rows := m.frameHeight(); {

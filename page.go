@@ -56,6 +56,12 @@ type page struct {
 	typed     int // increases with each change of the search
 	delay     time.Duration
 	searching bool // the rows are from before the last change of the search
+
+	// the updates by themselves, see live.go
+	paused, liveFailed, behind bool
+	liveGen                    int                  // of the rows which gone and behind are for
+	gone                       map[string]bool      // rows which left the list
+	fresh                      map[string]time.Time // when new rows came in
 }
 
 type (
