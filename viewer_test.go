@@ -206,7 +206,11 @@ func TestLongLinesOfAFile(t *testing.T) {
 func TestLargeFileIsFast(t *testing.T) {
 	_, m := startDevices(t, "dev")
 	var log strings.Builder
-	for i := 0; log.Len() < fileLimit; i++ {
+	size := fileLimit
+	if raceEnabled() { // the time is not checked, and it would take very long
+		size /= 50
+	}
+	for i := 0; log.Len() < size; i++ {
 		fmt.Fprintf(&log, "2026-12-29T10:00:00.000Z agent[%d]: INFO the values of sensor-%d were sent\n", i, i%7)
 	}
 	took := map[string]time.Duration{}
