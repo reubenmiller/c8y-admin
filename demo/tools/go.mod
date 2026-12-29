@@ -63,8 +63,8 @@ require (
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/pquerna/otp v1.5.0 // indirect
-	github.com/reubenmiller/go-c8y-cli/v2 v2.60.1-0.20261229124021-38c0895afbdc // indirect
-	github.com/reubenmiller/go-c8y/v2 v2.0.0-20261229094423-47db55639c32 // indirect
+	github.com/reubenmiller/go-c8y-cli/v2 v2.60.1-0.20261229171753-990686067591 // indirect
+	github.com/reubenmiller/go-c8y/v2 v2.0.0-20261229155847-7f62eecc0487 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/sagikazarmark/locafero v0.11.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1 // indirect
