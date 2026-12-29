@@ -254,7 +254,7 @@ func (m *model) fileKey(key string) tea.Cmd {
 	case "esc", "q", "enter", "backspace":
 		m.popup = noPopup
 	case "y":
-		return tea.Batch(m.copyText(string(m.file.text)), m.notify(noticeGood, "Copied "+m.file.item.Title))
+		return m.copied(string(m.file.text), m.file.item.Title)
 	case "e":
 		if !m.session.canUpdate() {
 			return m.readOnly()

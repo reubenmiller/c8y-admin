@@ -170,7 +170,13 @@ In the panel, type to filter, `space` to add or remove, and enter to review. Esc
 
 Each change is shown in a dialog first. `y` makes it, escape and enter cancel, and `c` shows the c8y commands. If the commands were left on, they are also printed when the screen is closed.
 
-The mouse works for everything on the screen: tabs, rows, the first column to select, groups, buttons, the keys at the bottom, and the wheel. To select text for copying, hold Shift (Option in iTerm2, Fn in the macOS Terminal).
+The mouse works for everything on the screen: tabs, rows, the first column to select, groups, buttons, the keys at the bottom, and the wheel.
+
+### Copy text
+
+- Drag over a text with the mouse to select it. It is copied when you release the button, without the frame and without what is next to it. Escape stops the selection.
+- `y` copies the ID of the row, or of all selected rows. In JSON it copies the value, in the result of a shell command the whole output, in a configuration the whole file, and in the changes (`c`) the list or the c8y commands which are shown.
+- To use the selection of the terminal instead, hold Shift (Option in iTerm2, Fn in the macOS Terminal).
 
 The colors follow a dark or light terminal. With less than 96 columns, the panel opens in place of the list.
 

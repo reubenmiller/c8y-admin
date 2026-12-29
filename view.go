@@ -63,6 +63,10 @@ func (m *model) View() tea.View {
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], m.width, "")
 	}
+	m.screen = lines
+	if m.selecting != nil && m.selecting.moved {
+		lines = m.selecting.draw(lipgloss.NewStyle().Background(m.theme.accent).Foreground(m.theme.onAccent))
+	}
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
@@ -910,6 +914,9 @@ func (m *model) keyLine(y int) string {
 		if m.showCommands {
 			keys[3] = "hide commands"
 		}
+		if len(m.jobs) > 0 {
+			keys = append(keys, "y", "copy")
+		}
 		if slices.ContainsFunc(m.jobs, func(j *job) bool { return j.state == jobFailed && !j.retried && len(j.open) > 0 }) {
 			keys = append(keys, "r", "try again")
 		}
@@ -978,9 +985,9 @@ func (m *model) keyLine(y int) string {
 	case m.focus == onPage && m.open.typing:
 		keys, last = []string{"type", "name, version or type", "enter", "keep", "esc", "clear", "↑↓", "move"}, nil
 	case m.popup == resultPopup:
-		keys, last = []string{"s", "next command", "↑↓", "scroll", "c", "show commands", "esc", "close"}, nil
+		keys, last = []string{"s", "next command", "y", "copy the output", "↑↓", "scroll", "c", "show commands", "esc", "close"}, nil
 		if m.showCommands {
-			keys[5] = "hide commands"
+			keys[7] = "hide commands"
 		}
 		if m.result.list == servicesList {
 			keys = keys[2:]

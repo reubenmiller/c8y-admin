@@ -151,7 +151,9 @@ type model struct {
 	refreshTime time.Duration // for a page with running operations
 	now         func() time.Time
 
-	zones []zone // what can be clicked, set by View
+	zones     []zone   // what can be clicked, set by View
+	screen    []string // the lines which are shown, set by View
+	selecting *textSelection
 }
 
 func newModel(backend Backend, session Session) *model {
@@ -179,7 +181,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
+		m.width, m.height, m.selecting = msg.Width, msg.Height, nil
 	case tea.BackgroundColorMsg:
 		m.theme = newTheme(msg.IsDark())
 	case spinMsg:
@@ -190,15 +192,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = ""
 		}
 	case tea.KeyPressMsg:
-		cmd = m.key(msg.String(), msg.Text)
+		selecting := m.selecting != nil && m.selecting.moved
+		m.selecting = nil
+		if !selecting || msg.String() != "esc" {
+			cmd = m.key(msg.String(), msg.Text)
+		}
 	case tea.PasteMsg:
 		cmd = m.paste(clean(msg.Content))
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft && !m.quitting {
-			cmd = m.click(msg.X, msg.Y)
+			m.mouseDown(msg.X, msg.Y)
+		}
+	case tea.MouseMotionMsg:
+		m.mouseMoved(msg.X, msg.Y)
+	case tea.MouseReleaseMsg:
+		if !m.quitting {
+			cmd = m.mouseUp(msg.X, msg.Y)
 		}
 	case tea.MouseWheelMsg:
-		m.wheel(msg.Button)
+		if m.selecting == nil {
+			m.wheel(msg.Button)
+		}
 	case rowsMsg, groupsMsg, onlyMsg, memberMsg:
 		cmd = m.loaded(msg)
 	case doneMsg:
@@ -1062,6 +1076,15 @@ func (m *model) changesKey(key string) tea.Cmd {
 	switch key {
 	case "c":
 		m.showCommands, m.scroll = !m.showCommands, 0
+	case "y":
+		if len(m.jobs) == 0 {
+			return nil
+		}
+		what := "the changes"
+		if m.showCommands {
+			what = "the commands"
+		}
+		return m.copied(m.changesText(), what)
 	case "r":
 		return m.retry()
 	case "x":

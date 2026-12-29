@@ -484,6 +484,9 @@ func (m *model) helpLines() []string {
 		{"z", "fold or unfold all"},
 		{"e  E", "edit what the filter shows, or everything"},
 		{"y  p", "copy the value, copy the path for --select"},
+		{"", "Copy"},
+		{"drag", "select text with the mouse, only inside of one frame. It is copied at once"},
+		{"y", "copy the ID of the rows, the output of a command, a file, or the changes"},
 		{"", "Symbols"},
 		{symOn + "  " + symOff, "enabled or available, or not"},
 		{symYes + "  " + symSome, "all or some of the selected rows have it"},
@@ -500,7 +503,7 @@ func (m *model) helpLines() []string {
 		lines = append(lines, "  "+fg(t.accent).Render(pad(line[0], 11))+" "+line[1])
 	}
 	return append(lines, "", "  "+fg(t.subtle).Render("Without a selection, the row at the cursor is used."),
-		"  "+fg(t.subtle).Render("The mouse works too."))
+		"  "+fg(t.subtle).Render("The mouse works too. Drag to select text: it is copied when you release the button."))
 }
 
 func titles(rows []Row) string {

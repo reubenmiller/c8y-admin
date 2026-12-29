@@ -123,7 +123,7 @@ func (m *model) treeKey(v *tree, key, text string) (tea.Cmd, bool) {
 		return nil, v.back()
 	case "y":
 		if n := v.at().n; n != nil {
-			return tea.Batch(m.copyText(n.value()), m.notify(noticeGood, "Copied the value of "+n.where())), true
+			return m.copied(n.value(), "the value of "+n.where()), true
 		}
 	case "p":
 		if n := v.at().n; n != nil && n.sel != "" {

@@ -421,7 +421,7 @@ func actionsOf(l list) []action {
 		}
 		add(change(l, "e", "Enable", not(isValue("active", "true")), both(true)), change(l, "d", "Disable", isValue("active", "true"), both(false)))
 	}
-	return append(found, jsonAction(l))
+	return append(found, jsonAction(l), copyAction())
 }
 
 func quietly(a action) action { a.quiet = true; return a }

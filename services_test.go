@@ -201,5 +201,5 @@ func TestReadOnlyMenuSaysWhy(t *testing.T) {
 	wantText(t, m, "─ event (read-only) ─", "Show JSON")
 	_, m = startList(t, retentionList, "prod", `{"id":"1","dataType":"EVENT"}`, `{"id":"2","dataType":"ALARM"}`)
 	press(m, "a x")
-	wantText(t, m, "Read-only session")
+	wantText(t, m, "(read-only)", "Copy the ID")
 }

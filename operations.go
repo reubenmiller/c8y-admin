@@ -467,6 +467,12 @@ func (m *model) resultKey(key string) tea.Cmd {
 		return m.startOperation(opTarget{rows: rows}, true)
 	case "c":
 		m.showCommands, m.scroll = !m.showCommands, 0
+	case "y":
+		text := outputOf(m.result)
+		if text == "" {
+			return m.notify(noticeInfo, "There is no output yet")
+		}
+		return m.copied(text, "the output")
 	case "esc", "enter", "q":
 		m.popup = noPopup
 	default:

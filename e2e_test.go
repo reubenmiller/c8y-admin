@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -418,6 +419,37 @@ func TestE2EMouse(t *testing.T) {
 		t.Error("the group was not added")
 	}
 	term.click("q quit")
+	term.waitExit()
+}
+
+// Over SSH the text goes to the terminal, which puts it in the clipboard
+func TestE2ESelectText(t *testing.T) {
+	parallel(t)
+	term := openAdmin(t, "", "admin")
+	term.wait("Chiller 005")
+	copied := make(chan string, 10)
+	term.screen.RegisterOscHandler(52, func(data []byte) bool { copied <- string(data); return true })
+	term.send("/pump 021\r\r")
+	term.wait("─ Pump 021 ─", "SN-48140")
+	for y, line := range strings.Split(term.text(), "\n") {
+		if before, _, ok := strings.Cut(line, "SN-48140"); ok {
+			x := ansi.StringWidth(before) + 1
+			term.send(fmt.Sprintf("\x1b[<0;%d;%dM\x1b[<32;%d;%dM", x, y+1, x+7, y+1))
+			time.Sleep(200 * time.Millisecond)
+			term.snap("75-select")
+			term.send(fmt.Sprintf("\x1b[<0;%d;%dm", x+7, y+1))
+		}
+	}
+	term.wait(`Copied "SN-48140"`)
+	select {
+	case data := <-copied:
+		if _, text, _ := strings.Cut(data, ";c;"); text != base64.StdEncoding.EncodeToString([]byte("SN-48140")) {
+			t.Errorf("copied %q", data)
+		}
+	case <-time.After(waitTime):
+		t.Error("nothing was sent to the terminal")
+	}
+	term.send("q")
 	term.waitExit()
 }
 

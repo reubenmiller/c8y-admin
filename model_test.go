@@ -798,6 +798,8 @@ func clickOn(t *testing.T, m *model, text string, dx int) {
 		if before, _, ok := strings.Cut(line, text); ok {
 			_, cmd := m.Update(tea.MouseClickMsg{X: ansi.StringWidth(before) + dx, Y: y, Button: tea.MouseLeft})
 			drain(m, cmd)
+			_, cmd = m.Update(tea.MouseReleaseMsg{X: ansi.StringWidth(before) + dx, Y: y, Button: tea.MouseLeft})
+			drain(m, cmd)
 			return
 		}
 	}
