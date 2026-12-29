@@ -70,7 +70,10 @@ wait_for() {
 
 "$WORK/bin/c8y-fakeserver" --addr 127.0.0.1:0 >"$WORK/server.log" 2>&1 </dev/null & PIDS+=($!)
 DIRECT="$(wait_for C8Y_HOST "$WORK/server.log")"
-AGENT_USER=t12345/admin AGENT_PASSWORD=admin-pass "$WORK/bin/proxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
+# new values and alarms come in while the demo is used. The tests need it to stand still
+LIVE=1
+[ -z "${DEMO_CHECK:-}" ] || LIVE=
+DEMO_LIVE="$LIVE" AGENT_USER=t12345/admin AGENT_PASSWORD=admin-pass "$WORK/bin/proxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
 SLOW="$(wait_for PROXY "$WORK/proxy.log")"
 
 export HOME="$WORK/home" C8Y_SESSION_HOME="$WORK/home/sessions" PATH="$WORK/bin:$PATH"

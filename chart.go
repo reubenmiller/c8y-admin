@@ -525,7 +525,7 @@ func (m *model) chartFooter(d *seriesData, width int) []string {
 // rounded is a number with a few digits, as averages have many
 func rounded(v float64) string {
 	if v != 0 && math.Abs(v) >= 1 {
-		scale := math.Pow10(max(0, 4-int(math.Log10(math.Abs(v)))))
+		scale := math.Pow10(max(0, 3-int(math.Log10(math.Abs(v)))))
 		v = math.Round(v*scale) / scale
 	}
 	return number(v)
@@ -611,7 +611,8 @@ func timeAxis(from, to time.Time, most int) []timeTick {
 }
 
 // gap is the longest time between two values which are joined by a line. Values which come more
-// rarely than the step of the request are not a gap
+// rarely than the step of the request are not a gap, also if they do so only for a part of the
+// time: the time which 9 of 10 values need is taken, not the middle
 func (d *seriesData) gap() time.Duration {
 	if len(d.points) < 2 {
 		return 0
@@ -621,7 +622,7 @@ func (d *seriesData) gap() time.Duration {
 		between[i] = d.points[i+1].at.Sub(d.points[i].at)
 	}
 	slices.Sort(between)
-	return 3 * max(d.step, between[len(between)/2])
+	return 3 * max(d.step, between[(len(between)-1)*9/10])
 }
 
 // canvas has the dots of braille characters, 2 next to each other and 4 below each other in a cell

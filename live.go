@@ -284,7 +284,7 @@ func (m *model) liveLabel(p *page) string {
 		parts = append(parts, fg(t.info).Render(fmt.Sprintf("%d new above", above)))
 	}
 	if p.paused {
-		parts = append(parts, fg(t.subtle).Render("paused"))
+		parts = append(parts, fg(t.subtle).Render("paused, R continues"))
 	} else {
 		parts = append(parts, fg(t.good).Render(symOn)+" "+fg(t.subtle).Render("live"))
 	}

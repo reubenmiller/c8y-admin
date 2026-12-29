@@ -46,6 +46,9 @@ func main() {
 
 	devices := &agent{target: target.String(), names: map[string]string{}, files: map[string]string{}, client: http.Client{Timeout: 10 * time.Second}}
 	go devices.run()
+	if os.Getenv("DEMO_LIVE") != "" {
+		go devices.liveData()
+	}
 	subs := &subscriptions{target: target.String(), self: self, apps: map[string][]app{}}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	mux := http.NewServeMux()

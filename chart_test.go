@@ -297,3 +297,23 @@ func BenchmarkChart(b *testing.B) {
 		m.chartFrame()
 	}
 }
+
+func TestChartUntilNowIsReadAgain(t *testing.T) {
+	_, m := startChart(t, chartNow, wave)
+	press(m, "enter")
+	m.refreshTime = time.Millisecond
+	answer := func() tea.Msg { return chartMsg{chart: m.chart, gen: m.chart.gen, data: m.chart.data} }
+	_, cmd := m.Update(answer())
+	if cmd == nil {
+		t.Fatal("not read again")
+	}
+	tick := chartTickMsg{m.chart, m.chart.gen}
+	if m.chartTick(tick) == nil || m.chartTick(tick) != nil {
+		t.Error("an old tick reads again, or a new one does not")
+	}
+	// an earlier period does not change
+	m.chart.end = chartNow.Add(-time.Hour)
+	if m.chartRead(answer().(chartMsg)) != nil {
+		t.Error("waits to read an earlier period again")
+	}
+}

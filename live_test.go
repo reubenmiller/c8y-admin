@@ -135,7 +135,7 @@ func TestLivePausesWhileTheUserDoesSomething(t *testing.T) {
 	press(m, "esc")
 	wantRows(t, m, "First Second Third", "First")
 	press(m, "R")
-	wantText(t, m, "paused", "R continue")
+	wantText(t, m, "paused, R continues")
 	if m.liveRead() != nil {
 		t.Error("reads while paused")
 	}
