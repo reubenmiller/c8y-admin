@@ -112,8 +112,11 @@ func options(values ...string) []option {
 	return list
 }
 
-var timeField = formField{name: "since", label: "Time", kind: choiceField, options: []option{
-	{anyValue, "any time"}, {"1h", "last hour"}, {"24h", "last 24 hours"}, {"168h", "last 7 days"}, {"720h", "last 30 days"}}}
+// lastPeriods are the ones to choose from, up to now
+var lastPeriods = []option{{"10m", "last 10 minutes"}, {"30m", "last 30 minutes"}, {"1h", "last hour"}, {"3h", "last 3 hours"},
+	{"6h", "last 6 hours"}, {"12h", "last 12 hours"}, {"24h", "last 24 hours"}, {"168h", "last 7 days"}, {"720h", "last 30 days"}}
+
+var timeField = formField{name: "since", label: "Time", kind: choiceField, options: append([]option{{anyValue, "any time"}}, lastPeriods...)}
 
 // deviceTypeField is the type of the devices for which a package or configuration is made
 var deviceTypeField = formField{name: "deviceType", label: "Device type", path: "c8y_Filter.type"}
@@ -168,7 +171,7 @@ var specs = map[list]*listSpec{
 		hint: "text, status or device", path: "/devicecontrol/operations", key: "operations", doc: "/devicecontrol/operations/", in: "device", inFlag: "deviceId",
 		params: url.Values{"revert": {"true"}},
 		filter: []formField{{name: "status", label: "Status", kind: choiceField, options: append([]option{{anyValue, "all"}}, options("PENDING", "EXECUTING", "SUCCESSFUL", "FAILED")...)},
-			{name: "since", label: "Time", kind: choiceField, value: "720h", options: timeField.options[1:]}},
+			{name: "since", label: "Time", kind: choiceField, value: "720h", options: lastPeriods}},
 		row: func(doc gjson.Result) Row {
 			name := text(doc, "deviceName")
 			if name == "" {

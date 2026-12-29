@@ -122,7 +122,7 @@ The part "Measure" has the last value of each series. Enter opens its chart.
 
 | Key | |
 |---|---|
-| `t` | choose the period: from 1 hour to 30 days, or from and to |
+| `t` | choose the period: from 10 minutes to 30 days, or from and to |
 | `+`, `-` | zoom in, zoom out |
 | `←`, `→` | earlier, later |
 | `0`, `r` | back to the newest values, read again |

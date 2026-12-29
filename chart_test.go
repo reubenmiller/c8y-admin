@@ -102,11 +102,18 @@ func TestChartKeepsTheNamesOfTheSeries(t *testing.T) {
 func TestPeriodsOfTheChart(t *testing.T) {
 	b, m := startChart(t, chartNow, wave)
 	press(m, "enter t")
-	wantText(t, m, "Period", "1 hour", "30 days", "From and to")
+	wantText(t, m, "Period", "Last 10 minutes", "Last 30 minutes", "Last hour", "Last 3 hours", "Last 6 hours", "Last 12 hours", "Last 24 hours", "Last 7 days", "Last 30 days", "From and to")
 	press(m, "1")
+	wantPeriod(t, b, "2026-12-28T10:20:00Z", "2026-12-28T10:30:00Z", "")
+	wantText(t, m, "Last 10 minutes, until now")
+	press(m, "t 4")
+	wantPeriod(t, b, "2026-12-28T07:30:00Z", "2026-12-28T10:30:00Z", "")
+	press(m, "t 6")
+	wantPeriod(t, b, "2026-12-27T22:30:00Z", "2026-12-28T10:30:00Z", "MINUTELY")
+	press(m, "t 3")
 	wantPeriod(t, b, "2026-12-28T09:30:00Z", "2026-12-28T10:30:00Z", "")
 	wantText(t, m, "Last hour, until now", "All values are shown")
-	press(m, "t 4")
+	press(m, "t 8")
 	wantPeriod(t, b, "2026-12-21T10:30:00Z", "2026-12-28T10:30:00Z", "HOURLY")
 	// never into the future
 	n := len(b.asked)
@@ -114,7 +121,7 @@ func TestPeriodsOfTheChart(t *testing.T) {
 	if len(b.asked) != n {
 		t.Errorf("read again: %v", b.asked[n:])
 	}
-	press(m, "t 3 left")
+	press(m, "t 7 left")
 	wantPeriod(t, b, "2026-12-26T22:30:00Z", "2026-12-27T22:30:00Z", "MINUTELY")
 	press(m, "right")
 	wantPeriod(t, b, "2026-12-27T10:30:00Z", "2026-12-28T10:30:00Z", "MINUTELY")

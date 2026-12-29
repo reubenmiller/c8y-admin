@@ -494,7 +494,7 @@ func (m *model) helpLines() []string {
 		{"n  D  U", "remote access: new passthrough, delete, connect as a user"},
 		{"p  w", "events: show or save the file"},
 		{"", "Chart of measurements"},
-		{"t", "period: 1 hour to 30 days, or from and to"},
+		{"t", "period: 10 minutes to 30 days, or from and to"},
 		{"← →  + -", "earlier, later, zoom"},
 		{"0  r", "back to the newest values, read again"},
 		{"↑↓  n p", "next or previous series"},

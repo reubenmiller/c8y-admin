@@ -21,7 +21,7 @@ func TestE2EChartOfMeasurements(t *testing.T) {
 	term.snap("b2-chart")
 	term.send("t")
 	term.wait("Period", "7 days", "From and to")
-	term.send("4")
+	term.send("8")
 	term.wait("Last 7 days, until now", "1 value per hour")
 	term.waitGone("Loading")
 	term.snap("b3-week")

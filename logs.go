@@ -160,7 +160,7 @@ func (m *model) askLog(device Row, kind string) tea.Cmd {
 	}
 	m.ask(form{title: "Get a log file from " + device.Title, fields: []formField{
 		{name: "log", label: "Log", value: kind, needed: true, hint: "name of the log", known: known},
-		{name: "period", label: "Period", kind: choiceField, value: "24h", options: []option{{"1h", "last hour"}, {"24h", "last 24 hours"}, {"168h", "last 7 days"}}},
+		{name: "period", label: "Period", kind: choiceField, value: "24h", options: lastPeriods},
 		{name: "search", label: "Only lines with", hint: "optional"},
 		{name: "lines", label: "Lines at most", value: "1000", needed: true, check: isLines},
 	}, done: func(f *form) tea.Cmd {

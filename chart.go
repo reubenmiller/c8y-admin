@@ -256,11 +256,6 @@ func usable(v gjson.Result) bool { return v.Type == gjson.Number && math.Abs(v.F
 
 // ---- keys ----
 
-var periods = []struct {
-	key, label string
-	span       time.Duration
-}{{"1", "1 hour", time.Hour}, {"2", "6 hours", 6 * time.Hour}, {"3", "24 hours", day1}, {"4", "7 days", 7 * day1}, {"5", "30 days", 30 * day1}}
-
 func (m *model) chartKey(key string) tea.Cmd {
 	c, now := m.chart, m.now()
 	switch key {
@@ -325,9 +320,9 @@ func (m *model) otherSeries(by int) tea.Cmd {
 
 func (m *model) periodMenu() {
 	var entries []menuItem
-	for _, p := range periods {
-		entries = append(entries, menuItem{key: p.key, label: p.label, do: func() tea.Cmd {
-			m.chart.span = p.span
+	for i, p := range lastPeriods {
+		entries = append(entries, menuItem{key: strconv.Itoa(i + 1), label: strings.ToUpper(p.label[:1]) + p.label[1:], do: func() tea.Cmd {
+			m.chart.span, _ = time.ParseDuration(p.value)
 			if m.chart.auto {
 				m.chart.newest(m.now())
 			}
