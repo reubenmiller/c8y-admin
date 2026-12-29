@@ -236,7 +236,7 @@ func TestTreeOfAnOperation(t *testing.T) {
 	press(m, "end")
 	wantText(t, m, `▌  status: "SUCCESSFUL"`)
 	press(m, "esc")
-	wantText(t, m, "Operations 1")
+	wantText(t, m, "Ops 1")
 	press(m, "enter end")
 	wantText(t, m, "/ sta", `▌  status: "SUCCESSFUL"`)
 }
@@ -271,7 +271,7 @@ func TestBuiltInFields(t *testing.T) {
 	wantText(t, m, "additionParents: {1}", "3 built-in fields hidden")
 	press(m, "/ esc / n a m e enter")
 	wantText(t, m, `name: "Pump 1"`)
-	lacksText(t, m, "Child")
+	lacksText(t, m, `"Child"`)
 	press(m, "/ esc b")
 	wantText(t, m, "additionParents: {1}", "source: {2}", "https://x/5")
 	// it is the same for the next device

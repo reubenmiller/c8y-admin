@@ -100,56 +100,40 @@ func (m *model) configLine(item *Item, cursor bool, width int) string {
 	return m.tableLine(cursor, width, cell{text: item.Title, wide: name}, cell{text: now, wide: set, style: fg(m.theme.subtle)}, cell{text: read, wide: last, style: style})
 }
 
+func readConfigurations(b Backend, device string, doc []byte) ([]Item, error) {
+	events, err := b.Configurations(device, configTypes(doc))
+	return configItems(doc, events), err
+}
+
 // configMenu is what can be done with one configuration
-func (m *model) configMenu(item Item) []menuItem {
+func (m *model) configMenu(selected *Item) []menuItem {
+	if selected == nil {
+		return nil
+	}
+	item := *selected
 	device := m.open.row
 	if d := m.details[m.open.key]; d != nil && d.doc != nil {
 		device = makeRow(devicesList, d.doc)
 	}
 	target := opTarget{rows: []Row{device}}
 	kind := item.ID
-	items := []menuItem{{key: "enter", label: "Show", do: func() tea.Cmd { return m.readFile(device, item, false) }}}
-	if !m.session.canUpdate() {
-		return items
-	}
-	return append(items,
-		menuItem{key: "g", label: "Get it from the device", note: target.note(getConfig), do: func() tea.Cmd {
+	return []menuItem{{key: "enter", label: "Show", short: "show", reads: true, do: func() tea.Cmd { return m.readFile(device, item, false) }},
+		{key: "g", label: "Get it from the device", short: "get", note: target.note(getConfig), do: func() tea.Cmd {
 			m.opTarget = target
 			return m.getConfiguration(kind)
 		}},
-		menuItem{key: "e", label: "Edit and send", note: target.note(sendConfig), do: func() tea.Cmd { return m.readFile(device, item, true) }},
-		menuItem{key: "p", label: "Send one of the repository", note: target.note(sendConfig), do: func() tea.Cmd {
+		{key: "e", label: "Edit and send", short: "edit", note: target.note(sendConfig), do: func() tea.Cmd { return m.readFile(device, item, true) }},
+		{key: "p", label: "Send one of the repository", short: "send another", note: target.note(sendConfig), do: func() tea.Cmd {
 			m.opTarget = target
 			return m.sendConfiguration(kind)
 		}},
-		menuItem{key: "i", label: "Send a file of this computer", note: target.note(sendConfig), do: func() tea.Cmd {
+		{key: "i", label: "Send a file of this computer", note: target.note(sendConfig), do: func() tea.Cmd {
 			m.ask(form{title: "Send " + item.Title + " to " + device.Title, fields: []formField{
 				{name: "file", label: "File", needed: true, hint: "path on this computer", check: isFile}}, done: func(f *form) tea.Cmd {
 				return m.storeAndSend(device, kind, homePath(f.value("file")), nil)
 			}})
 			return nil
-		}})
-}
-
-// configKey returns false if the key is not for a configuration
-func (m *model) configKey(key string) (tea.Cmd, bool) {
-	items := m.pageItems()
-	if m.open.cursor >= len(items) {
-		return nil, false
-	}
-	for _, entry := range m.configMenu(items[m.open.cursor]) {
-		if entry.key != key {
-			continue
-		}
-		if key != "enter" && m.anyBusy(devicesList, []Row{m.open.row}) {
-			return m.notify(noticeInfo, "This is still being changed"), true
-		}
-		return entry.do(), true
-	}
-	if slices.Contains([]string{"g", "e", "p", "i"}, key) {
-		return m.readOnly(), true
-	}
-	return nil, false
+		}}}
 }
 
 // getConfiguration asks the devices to upload the file. This changes nothing on them, so it is only
@@ -184,11 +168,16 @@ func configBody(label, kind, name, address string) []field {
 
 // ---- files ----
 
-// file is a configuration which the device sent
+// file is a text file which is shown, e.g. a configuration which the device sent
 type file struct {
 	device Row
 	item   Item
 	text   []byte
+	// of says where it is from, if it is not from the device
+	of     string
+	name   string // the name to save it with
+	mime   string
+	config bool // a configuration, which can be edited
 }
 
 type fileMsg struct {
@@ -210,7 +199,7 @@ func (m *model) readFile(device Row, item Item, edit bool) tea.Cmd {
 	backend := m.backend
 	return func() tea.Msg {
 		text, err := backend.File(event)
-		return fileMsg{file{device, item, text}, edit, err}
+		return fileMsg{file{device: device, item: item, text: text, name: fileName(item.ID), config: true}, edit, err}
 	}
 }
 
@@ -229,6 +218,8 @@ func (m *model) fileRead(msg fileMsg) tea.Cmd {
 		return nil
 	case msg.err != nil:
 		return m.notify(noticeError, "Could not read "+f.item.Title+": "+msg.err.Error())
+	case !isText(f.text) && !f.config:
+		return m.notText(f)
 	case !isText(f.text):
 		return m.notify(noticeError, fmt.Sprintf("%s is not a text (%s)", f.item.Title, fileSize(int64(len(f.text)))))
 	case msg.edit:
@@ -255,7 +246,14 @@ func (m *model) fileKey(key string) tea.Cmd {
 		m.popup = noPopup
 	case "y":
 		return m.copied(string(m.file.text), m.file.item.Title)
+	case "w":
+		m.popup = noPopup
+		data := m.file.text
+		return m.saveAs("Save "+m.file.item.Title, m.file.name, func(path string) tea.Cmd { return m.writeFile(path, data) })
 	case "e":
+		if !m.file.config {
+			return nil
+		}
 		if !m.session.canUpdate() {
 			return m.readOnly()
 		}

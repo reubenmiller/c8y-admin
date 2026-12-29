@@ -264,6 +264,7 @@ func actionsOf(l list) []action {
 			action{label: "Set the severity", quiet: true, do: setSeverity}, ofDevice)
 	case eventsList:
 		add(ofDevice, remove(l, []string{"events", "delete", "--id", placeholder}, ""))
+		add(fileActions...)
 	case operationsList:
 		cancel := change(l, "l", "Cancel", isValue("status", "PENDING", "EXECUTING"), func(rows []Row) Command {
 			return Command{Do: []string{"operations", "cancel", "--id", placeholder}, Rows: rows, Say: "Cancel %s", Past: "Canceled %s", Sign: symRemove,
@@ -307,7 +308,13 @@ func actionsOf(l list) []action {
 		add(action{key: "n", label: "New configuration", kind: forNone, do: newConfiguration}, editAction(l, "e"),
 			remove(l, []string{"configuration", "delete", "--id", placeholder}, ""))
 	case profilesList:
-		add(editAction(l, "e"), remove(l, []string{"deviceprofiles", "delete", "--id", placeholder}, ""))
+		add(action{key: "n", label: "New profile", kind: forNone, do: newProfile},
+			action{key: "p", label: "Send to devices", kind: forOne, do: sendProfile},
+			action{key: "+", label: "Add software", kind: forOne, do: addSoftwareToProfile},
+			action{key: "-", label: "Remove an entry", kind: forOne, do: removeFromProfile},
+			action{label: "Set the firmware", kind: forOne, quiet: true, do: setProfileFirmware},
+			action{label: "Add a configuration", kind: forOne, quiet: true, do: addConfigurationToProfile},
+			editAction(l, "e"), remove(l, []string{"deviceprofiles", "delete", "--id", placeholder}, ""))
 	case filesList:
 		add(action{key: "n", label: "Upload a file", kind: forNone, do: func(m *model, _ []Row) tea.Cmd {
 			m.ask(form{title: "Upload a file", fields: []formField{{name: "file", label: "File", needed: true, hint: "path on this computer", check: isFile}},
@@ -316,6 +323,7 @@ func actionsOf(l list) []action {
 				}})
 			return nil
 		}}, remove(l, []string{"binaries", "delete", "--id", placeholder}, ""))
+		add(binaryActions...)
 
 	case usersList, deviceUsersList:
 		add(action{key: "g", label: "Groups", do: func(m *model, _ []Row) tea.Cmd { return m.openPanel() }, reads: true},

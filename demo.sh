@@ -70,7 +70,10 @@ wait_for() {
 
 "$WORK/bin/c8y-fakeserver" --addr 127.0.0.1:0 >"$WORK/server.log" 2>&1 </dev/null & PIDS+=($!)
 DIRECT="$(wait_for C8Y_HOST "$WORK/server.log")"
-AGENT_USER=t12345/admin AGENT_PASSWORD=admin-pass "$WORK/bin/proxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
+# new values and alarms come in while the demo is used. The tests need it to stand still
+LIVE=1
+[ -z "${DEMO_CHECK:-}" ] || LIVE=
+DEMO_LIVE="$LIVE" AGENT_USER=t12345/admin AGENT_PASSWORD=admin-pass "$WORK/bin/proxy" "$DIRECT" "$DELAY" >"$WORK/proxy.log" 2>&1 </dev/null & PIDS+=($!)
 SLOW="$(wait_for PROXY "$WORK/proxy.log")"
 
 export HOME="$WORK/home" C8Y_SESSION_HOME="$WORK/home/sessions" PATH="$WORK/bin:$PATH"
@@ -129,8 +132,9 @@ local packages = ['alsa-utils', 'bash', 'busybox', 'curl', 'dbus', 'dnsmasq', 'd
     },
     c8y_Notes: 'Installed next to the cooling unit. The power supply was replaced in spring, and the sensor was calibrated afterwards. Call the control room before a restart.',
     c8y_Agent: { name: 'demo-agent', version: '1.0.0' },
-    c8y_SupportedOperations: ['c8y_Restart', 'c8y_SoftwareUpdate', 'c8y_Firmware', 'c8y_DownloadConfigFile', 'c8y_UploadConfigFile', 'c8y_DeviceProfile'] + (if row.type == 'demo_Meter' then [] else ['c8y_Command']),
+    c8y_SupportedOperations: ['c8y_Restart', 'c8y_SoftwareUpdate', 'c8y_Firmware', 'c8y_DownloadConfigFile', 'c8y_UploadConfigFile', 'c8y_DeviceProfile', 'c8y_LogfileRequest'] + (if row.type == 'demo_Meter' then [] else ['c8y_Command']),
     c8y_SupportedConfigurations: ['tedge.toml', 'mosquitto.conf'],
+    c8y_SupportedLogs: ['software-management', 'tedge-agent', 'mosquitto'],
     c8y_RequiredAvailability: { responseInterval: 60 },
     c8y_Availability: { status: if std.toString(row.online) == 'true' then 'AVAILABLE' else 'UNAVAILABLE', lastMessage: _.Now('-3min') },
     c8y_ActiveAlarmsStatus: { critical: row.critical, major: row.major, warning: row.warning },

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,7 +108,10 @@ type model struct {
 
 	details map[detailKey]*detail
 	open    *openPage
-	item    Item
+	chart   *chartView // over the page, if it is of its series
+	// one update is waited for or read at a time
+	liveWaiting, liveBusy bool
+	item                  Item
 	// treeStates has the filter and the folds of each kind of JSON
 	treeStates map[string]*treeState
 	builtIn    bool // show the built-in fields in the JSON
@@ -125,6 +129,8 @@ type model struct {
 	preparing string // shown while something is read before a dialog
 	// openEditor is another function in tests
 	openEditor func(draft) tea.Cmd
+	// connect runs a command which uses the terminal, and is another function in tests
+	connect func(*exec.Cmd) tea.Cmd
 
 	opTarget     opTarget
 	shell        string
@@ -160,7 +166,7 @@ func newModel(backend Backend, session Session) *model {
 	m := &model{backend: backend, session: session, width: 80, height: 24, theme: newTheme(true),
 		spinTime: 80 * time.Millisecond, noticeTime: 8 * time.Second,
 		restTime: 200 * time.Millisecond, pollTime: time.Second, refreshTime: 5 * time.Second, now: time.Now,
-		details: map[detailKey]*detail{}, openEditor: runEditor,
+		details: map[detailKey]*detail{}, openEditor: runEditor, connect: runInTerminal,
 		treeStates: map[string]*treeState{}, copyText: copyToClipboard}
 	for i := range m.pages {
 		m.pages[i] = newPage(list(i), backend)
@@ -229,6 +235,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case partMsg:
 		m.partRead(msg)
+	case chartMsg:
+		cmd = m.chartRead(msg)
+	case chartTickMsg:
+		cmd = m.chartTick(msg)
+	case liveTickMsg:
+		cmd = m.liveTick(msg)
+	case liveMsg:
+		cmd = m.liveDone(msg)
 	case allMsg:
 		cmd = m.allRead(msg)
 	case searchMsg:
@@ -243,6 +257,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.fileRead(msg)
 	case detailMsg:
 		cmd = m.detailRead(msg)
+	case reportMsg:
+		cmd = m.reported(msg)
+	case sshMsg:
+		cmd = m.sshEnded(msg)
 	case draftMsg:
 		m.preparing = ""
 		if errors.Is(msg.err, errNothingShown) {
@@ -265,7 +283,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd = tea.Batch(cmd, m.pressEarly())
 	check := m.checkJob()
 	m.page().scrollTo(m.listRows())
-	return m, tea.Batch(cmd, check, m.findMore(), m.readMembers(), m.readDetail(), m.readPart(), m.animate())
+	return m, tea.Batch(cmd, check, m.findMore(), m.readMembers(), m.readDetail(), m.readPart(), m.liveSchedule(), m.animate())
 }
 
 // loaded stores an answer of the backend, if it is not from before a reload
@@ -348,6 +366,9 @@ func (m *model) readMembers() tea.Cmd {
 // working is true while something moves on the screen
 func (m *model) working() bool {
 	p := m.page()
+	if m.chartShown() && m.chart.loading {
+		return true
+	}
 	if m.focus == onPage {
 		if d := m.details[m.open.key]; d != nil && (d.loading || (d.parts[m.open.section] != nil && d.parts[m.open.section].loading)) {
 			return true
@@ -603,6 +624,8 @@ func (m *model) listKey(key string) tea.Cmd {
 		m.popup, m.scroll = helpPopup, 0
 	case "u":
 		return m.undo()
+	case "R":
+		return m.toggleLive()
 	case "r":
 		p.member = map[string][]string{}
 		return p.load()
@@ -1139,6 +1162,7 @@ func (m *model) wheel(button tea.MouseButton) {
 		m.openTree().move(by)
 	case m.popup != noPopup:
 		m.scrollKey(key)
+	case m.chartShown():
 	case m.focus == onPage:
 		m.scrollPage(by)
 	case m.focus == onPanel:

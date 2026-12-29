@@ -43,6 +43,8 @@ const (
 	certificatesList
 	featuresList
 	auditList
+	usageList
+	usageByTenantList
 
 	servicesList
 	permissionsList
@@ -57,7 +59,7 @@ var areas = []struct {
 	{"Devices", []list{devicesList, deviceGroupsList, smartGroupsList, alarmsList, eventsList, operationsList, bulkOperationsList, registrationList, servicesList}},
 	{"Repository", []list{softwareList, softwareVersionsList, firmwareList, firmwareVersionsList, configurationList, profilesList, filesList}},
 	{"Users", []list{usersList, deviceUsersList, rolesList, permissionsList}},
-	{"Tenant", []list{applicationsList, tenantsList, optionsList, retentionList, certificatesList, featuresList, auditList}},
+	{"Tenant", []list{applicationsList, tenantsList, optionsList, retentionList, certificatesList, featuresList, auditList, usageList, usageByTenantList}},
 }
 
 func (l list) area() int {
@@ -90,6 +92,8 @@ type listSpec struct {
 	row    func(doc gjson.Result) Row
 	// tree shows the rows below the value of their first cell
 	tree bool
+	// right is the first column with numbers, which are at the right end. 0 is none
+	right int
 	// edits is the command which changes the JSON of a row
 	edits string
 }
@@ -147,11 +151,18 @@ var specs = map[list]*listSpec{
 			return Row{Title: text(doc, "text"), State: strings.ToLower(text(doc, "severity")), Source: source(doc), Time: when(doc, "time"),
 				Cells: []string{sourceName(doc), strings.ToLower(text(doc, "severity")), status, count, ""}}
 		}},
-	eventsList: {arg: "events", title: "Events", noun: "event", cols: []string{"Event", "Device", "Type", "Time"},
+	eventsList: {arg: "events", title: "Events", noun: "event", cols: []string{"Event", "Device", "File", "Type", "Time"},
 		hint: "text, type or device", path: "/event/events", key: "events", doc: "/event/events/", in: "device", inFlag: "source",
 		filter: []formField{{name: "type", label: "Type", path: "type"}, timeField},
 		row: func(doc gjson.Result) Row {
-			return Row{Title: text(doc, "text"), Source: source(doc), Time: when(doc, "time"), Cells: []string{sourceName(doc), text(doc, "type"), ""}}
+			file := "" // the size of the file, if the event has one
+			if a, ok := eventFile(doc); ok {
+				file = "yes"
+				if a.size > 0 {
+					file = fileSize(a.size)
+				}
+			}
+			return Row{Title: text(doc, "text"), Source: source(doc), Time: when(doc, "time"), Cells: []string{sourceName(doc), file, text(doc, "type"), ""}}
 		}},
 	operationsList: {arg: "operations", title: "Operations", noun: "operation", cols: []string{"Operation", "Device", "Status", "Time"},
 		hint: "text, status or device", path: "/devicecontrol/operations", key: "operations", doc: "/devicecontrol/operations/", in: "device", inFlag: "deviceId",
@@ -304,6 +315,10 @@ var specs = map[list]*listSpec{
 			}
 			return Row{Title: title, State: strings.ToLower(text(doc, "severity")), Time: at, Cells: []string{text(doc, "user"), text(doc, "type"), ""}}
 		}},
+	usageList: {arg: "usage", title: "Usage", noun: "period", cols: []string{"Day", "Requests", "From devices", "Devices", "Storage", "Written"},
+		filter: []formField{periodField}, right: 1, row: usageRow},
+	usageByTenantList: {arg: "usage-by-tenant", title: "Usage by tenant", noun: "tenant", cols: []string{"Tenant", "Company", "Requests", "Devices", "Storage", "Written"},
+		filter: []formField{periodField}, right: 2, row: tenantUsageRow},
 }
 
 // drill are lists which are only useful for one device or package, so they are opened from there

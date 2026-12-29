@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,11 @@ func (m *model) popupWidth() int {
 	}
 	if m.popup == resultPopup || m.popup == itemPopup || m.popup == filePopup || (m.popup == confirmPopup && len(m.proposed.commands[0].Preview) > 0) {
 		wide = max(wide, min(m.width-4, 100))
+	}
+	if m.popup == filePopup {
+		for line := range bytes.Lines(m.file.text) { // long lines of a log need the whole screen
+			wide = max(wide, min(m.width-4, len(line)+6))
+		}
 	}
 	return wide
 }
@@ -93,7 +99,11 @@ func (m *model) drawPopup(lines []string) []string {
 			body = append(m.commandLines(m.result.commands[0], wide-2), append([]string{""}, body...)...)
 		}
 	case filePopup:
-		f.title = bold.Render(m.file.item.Title) + "  " + fg(t.subtle).Render("of "+m.file.device.Title+", read "+m.ago(m.file.item.Time))
+		of := m.file.of
+		if of == "" {
+			of = "of " + m.file.device.Title + ", read " + m.ago(m.file.item.Time)
+		}
+		f.title = bold.Render(m.file.item.Title) + "  " + fg(t.subtle).Render(of)
 		body = m.fileLines(wide - 2)
 	case itemPopup:
 		f.title = bold.Render(m.item.Title)
@@ -454,6 +464,7 @@ func (m *model) helpLines() []string {
 		{"v", "JSON of the row"},
 		{"esc", "clear the search and the selection, go back"},
 		{"r", "reload"},
+		{"R", "alarms, events, operations: pause or continue the live updates"},
 		{"", "Selection"},
 		{"space", "select a row"},
 		{"a  A", "select all shown rows, all matches on the server"},
@@ -472,12 +483,22 @@ func (m *model) helpLines() []string {
 		{"u", "undo the last change"},
 		{"c", "changes, errors and commands"},
 		{"", "Page of a device"},
-		{"tab  1 to 9", "sections"},
+		{"tab  1 to 0", "sections. v is the JSON"},
 		{"L", "the section as a list, to select several"},
 		{"O", "show or hide the operations at the bottom"},
 		{"/  f", "software: filter, next type"},
+		{"enter", "measurements: the chart of a series"},
 		{"g  e", "configuration: get it from the device, edit and send"},
 		{"p  i", "configuration: send one of the repository, or a file"},
+		{"g  t  w", "logs: get one, get it again, save it to a file"},
+		{"n  D  U", "remote access: new passthrough, delete, connect as a user"},
+		{"p  w", "events: show or save the file"},
+		{"", "Chart of measurements"},
+		{"t", "period: 1 hour to 30 days, or from and to"},
+		{"← →  + -", "earlier, later, zoom"},
+		{"0  r", "back to the newest values, read again"},
+		{"↑↓  n p", "next or previous series"},
+		{"y  x", "copy the values as CSV, menu"},
 		{"", "JSON"},
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
 		{"-  +", "hide the property, show only this one"},
@@ -494,6 +515,7 @@ func (m *model) helpLines() []string {
 		{symOn + "  " + symOff, "enabled or available, or not"},
 		{symYes + "  " + symSome, "all or some of the selected rows have it"},
 		{symAdd + "  " + symRemove, "will be added, removed"},
+		{"•", "new row of a live list"},
 	}...)
 	for _, line := range help {
 		if line[0] == "" {

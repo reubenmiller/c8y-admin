@@ -26,7 +26,7 @@ func startConfig(t *testing.T, mode string) (*fakeBackend, *model) {
 
 func TestConfigurationOfADevice(t *testing.T) {
 	b, m := startConfig(t, "dev")
-	wantText(t, m, "Configuration 2", "Installed", "/etc/app.conf", "not yet", "tedge.toml", "Line 1", "30 min ago")
+	wantText(t, m, "Config 2", "Installed", "/etc/app.conf", "not yet", "tedge.toml", "Line 1", "30 min ago")
 	press(m, "enter")
 	wantText(t, m, "did not send /etc/app.conf yet", "Press g to get it")
 	press(m, "g")
@@ -263,7 +263,7 @@ func TestOperationsAreAlwaysOnThePageOfADevice(t *testing.T) {
 	}
 	b.operations["op101"] = `{"status":"SUCCESSFUL","c8y_Command":{"text":"id","result":"\nuid=0\n"}}`
 	press(m, "enter")
-	for _, key := range []string{"1", "2", "4", "5", "6", "7", "8", "9"} {
+	for _, key := range []string{"1", "2", "4", "5", "6", "7", "8", "9", "0"} {
 		press(m, key)
 		wantText(t, m, "─ Operations", "Restart  no power", "failed", "1 h ago", "O hide")
 	}

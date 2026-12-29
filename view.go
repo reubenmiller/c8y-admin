@@ -41,6 +41,8 @@ func (m *model) View() tea.View {
 	m.zones = nil
 	lines := m.tabLines()
 	switch {
+	case m.chartShown():
+		lines = append(lines, m.chartFrame()...)
 	case m.focus == onPage:
 		lines = append(append(lines, m.pageFrame()...), m.operationsPanel()...)
 	case m.split():
@@ -221,7 +223,7 @@ func (m *model) listFrame(width int) []string {
 		}
 		f.title += "  " + fg(t.accent).Bold(true).Render(text)
 	}
-	f.right = fg(t.subtle).Render(count)
+	f.right = m.liveLabel(p) + fg(t.subtle).Render(count)
 	if p.loading || p.searching {
 		f.right = m.spinner() + " " + f.right
 	}
@@ -447,6 +449,9 @@ func (m *model) gridNames(p *page, widths []int, width int) string {
 		if i > 0 {
 			line += "  "
 		}
+		if right := p.list.spec().right; right > 0 && i >= right {
+			name = alignRight(name, widths[i])
+		}
 		line += pad(name, widths[i])
 	}
 	return fg(m.theme.subtle).Render(pad(line, width))
@@ -471,8 +476,11 @@ func (m *model) gridRow(p *page, i int, widths []int, words []string, width int)
 		mark = base.Foreground(t.accent).Bold(true).Render(symYes + " ")
 		text = text.Bold(true)
 	}
-	if p.stale() {
+	if p.stale() || p.isGone(row.ID) {
 		text = subtle
+	}
+	if !p.isMarked(row.ID) && m.isFresh(p, row.ID) {
+		mark = base.Foreground(t.info).Render("• ")
 	}
 	icon, style := m.statusIcon(row.State)
 	if p.tree() && row.State == "" {
@@ -500,6 +508,9 @@ func (m *model) gridRow(p *page, i int, widths []int, words []string, width int)
 		}
 		if n == len(row.Cells)-1 && !row.Time.IsZero() {
 			value = m.ago(row.Time)
+		}
+		if right := p.list.spec().right; right > 0 && n+1 >= right {
+			value = alignRight(value, widths[n+1])
 		}
 		line += base.Render("  ") + cell(value, widths[n+1], look)
 	}
@@ -996,10 +1007,13 @@ func (m *model) keyLine(y int) string {
 			keys[1] = "review"
 		}
 	case m.popup == filePopup:
-		keys, last = []string{"↑↓", "scroll", "y", "copy", "esc", "close"}, nil
-		if m.session.canUpdate() {
+		keys, last = []string{"↑↓", "scroll", "y", "copy", "w", "save", "esc", "close"}, nil
+		if m.session.canUpdate() && m.file.config {
 			keys = append([]string{"e", "edit and send"}, keys...)
 		}
+	case m.popup == noPopup && m.chartShown():
+		keys = []string{"t", "period", "←", "earlier", "→", "later", "+", "zoom in", "-", "zoom out", "↑↓", "series", "y", "copy", "x", "actions"}
+		last = []string{"esc", "back", "?", "help"}
 	case m.focus == onPage && m.open.typing:
 		keys, last = []string{"type", "name, version or type", "enter", "keep", "esc", "clear", "↑↓", "move"}, nil
 	case m.popup == resultPopup:
@@ -1015,10 +1029,11 @@ func (m *model) keyLine(y int) string {
 		if m.open.section == softwareSection {
 			keys = append(keys, "/", "filter")
 		}
-		if m.open.section == configurationSection && len(m.pageItems()) > 0 {
-			keys = append(keys, "enter", "show")
-			if m.session.canUpdate() {
-				keys = append(keys, "g", "get", "e", "edit", "p", "send another")
+		if _, entries := m.sectionMenu(); len(entries) > 0 {
+			for _, entry := range entries {
+				if entry.short != "" && entry.key != "" {
+					keys = append(keys, entry.key, entry.short)
+				}
 			}
 			keys = append(keys, "x", "actions")
 			last = []string{"esc", "back", "?", "help"}
@@ -1033,6 +1048,10 @@ func (m *model) keyLine(y int) string {
 		}
 		keys = append(append(keys, m.actionKeys(l, rows)...), "x", "actions")
 		if i := slices.Index(keys, "s"); i >= 0 && m.open.section == servicesSection && l == devicesList {
+			keys = slices.Delete(keys, i, i+2)
+		}
+		// the page is the one of the device already
+		if i := slices.Index(keys, "g"); i >= 0 && l != m.open.key.list {
 			keys = slices.Delete(keys, i, i+2)
 		}
 		if len(m.jobs) > 0 {
@@ -1061,6 +1080,11 @@ func (m *model) keyLine(y int) string {
 		if len(p.list.spec().filter) > 0 || !p.list.remote() {
 			keys = append(keys, "f", "filter")
 		}
+		if p.list.live() && p.paused {
+			keys = append(keys, "R", "continue")
+		} else if p.list.live() {
+			keys = append(keys, "R", "pause")
+		}
 		if len(m.jobs) > 0 {
 			if m.canUndo() {
 				keys = append(keys, "u", "undo")
@@ -1081,7 +1105,7 @@ func (m *model) keyLine(y int) string {
 		return n
 	}
 	// a small terminal shows the most important keys, "?" has them all
-	for _, key := range []string{"p", "y", "-", "+", "z", "E", "A", "D", "g", "L", "f", "c", "↑↓", "t", "u", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
+	for _, key := range []string{"L", "p", "w", "y", "-", "+", "z", "E", "A", "D", "g", "f", "c", "↑↓", "t", "u", "R", "n", "a", "l", "space", "o", "d", "s", "e", "m", "b", "tab", "/", ":", "enter", "type"} {
 		if i := slices.Index(keys, key); i >= 0 && width(keys)+width(last) > m.width {
 			keys = slices.Delete(keys, i, i+2)
 		}

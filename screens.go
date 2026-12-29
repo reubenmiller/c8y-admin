@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -21,17 +22,21 @@ func (m *model) sectionName(s section, d *detail) string {
 		if d == nil || !d.loaded {
 			return name
 		}
-		if len(items) == activitySize {
+		if s == childrenSection && len(items) > 0 && items[0].Value == moreChildren {
+			return fmt.Sprintf("%s %d+", name, len(items))
+		}
+		if len(items) == activitySize && s != childrenSection && s != identitySection {
 			return fmt.Sprintf("%s %d+", name, len(items))
 		}
 		return fmt.Sprintf("%s %d", name, len(items))
 	}
 	name := map[section]string{overviewSection: "Overview", alarmsSection: "Alarms", operationsSection: "Operations", eventsSection: "Events",
-		measurementsSection: "Measurements", softwareSection: "Software", configurationSection: "Configuration", servicesSection: "Services", jsonSection: "JSON"}[s]
+		measurementsSection: "Measurements", softwareSection: "Software", configurationSection: "Configuration", servicesSection: "Services",
+		logsSection: "Logs", accessSection: "Remote access", childrenSection: "Children", identitySection: "External IDs", jsonSection: "JSON"}[s]
 	switch s {
 	case overviewSection, jsonSection:
 		return name
-	case eventsSection, measurementsSection, configurationSection, servicesSection:
+	case eventsSection, measurementsSection, configurationSection, servicesSection, logsSection, accessSection, childrenSection, identitySection:
 		if d == nil || d.parts[s] == nil || !d.parts[s].loaded {
 			return name
 		}
@@ -59,7 +64,7 @@ func (m *model) pageFrame() []string {
 	t, o := m.theme, m.open
 	d := m.details[o.key]
 	inner, top := m.width-2, m.headLines()+1
-	f := frame{color: t.accent, title: bold.Render(o.row.Title)}
+	f := frame{color: t.accent, title: bold.Render(o.path(inner - 24))}
 	if m.popup != noPopup {
 		f.color = t.border
 	}
@@ -68,21 +73,21 @@ func (m *model) pageFrame() []string {
 		f.right = m.spinner() + " " + f.right
 	}
 	line := " "
-	// a small screen only has the number of the open section, and shorter names
+	// a small screen has shorter names without numbers, and the smallest only some of the sections
 	labels := make([]string, len(o.sections()))
 	gap := " "
-	for size := range 5 {
-		if size > 2 {
+	for size := range 4 {
+		if size > 1 {
 			gap = ""
 		}
 		wide := 1
 		for i, s := range o.sections() {
 			labels[i] = m.sectionName(s, d)
-			if (size > 0 && s != o.section) || size > 3 {
+			if size > 2 {
 				labels[i] = m.sectionName(s, nil)
 			}
-			if size > 1 {
-				labels[i] = strings.NewReplacer("Operations", "Ops", "Measurements", "Measure", "Configuration", "Config").Replace(labels[i])
+			if size > 0 {
+				labels[i] = strings.NewReplacer("Operations", "Ops", "Measurements", "Measure", "Configuration", "Config", "Remote access", "Access", "External IDs", "IDs").Replace(labels[i])
 			}
 			wide += len(labels[i]) + 2 + len(gap)
 		}
@@ -90,7 +95,14 @@ func (m *model) pageFrame() []string {
 			break
 		}
 	}
+	from, to := tabWindow(labels, slices.Index(o.sections(), o.section), inner, len(gap))
+	if from > 0 {
+		line = fg(t.subtle).Render("‹")
+	}
 	for i, s := range o.sections() {
+		if i < from || i >= to {
+			continue
+		}
 		label := " " + labels[i] + " "
 		m.zone(ansi.StringWidth(line)+1, top, ansi.StringWidth(label), 1, func() tea.Cmd { m.goTo(s); return nil })
 		if s == o.section {
@@ -99,6 +111,9 @@ func (m *model) pageFrame() []string {
 			line += fg(t.subtle).Render(label)
 		}
 		line += gap
+	}
+	if to < len(labels) {
+		line += fg(t.subtle).Render("›")
 	}
 	rows := m.pageRows()
 	if v := m.shownTree(); v != nil {
@@ -111,7 +126,7 @@ func (m *model) pageFrame() []string {
 	}
 	body := m.pageBody()
 	head := m.sectionHead(top+1, inner)
-	from := max(0, min(o.scroll, len(body)-rows))
+	from = max(0, min(o.scroll, len(body)-rows))
 	if items := m.pageItems(); len(items) > 0 {
 		from = max(0, min(o.cursor-rows/2, len(body)-rows))
 		for i := from; i < min(len(items), from+rows); i++ {
@@ -120,6 +135,30 @@ func (m *model) pageFrame() []string {
 	}
 	f.offset, f.total = from, len(body)+1+len(head)
 	return f.draw(slices.Concat([]string{line}, head, body[from:min(len(body), from+rows)]), m.width, m.pageHeight())
+}
+
+// tabWindow returns which names of sections fit in the width, with the open one in the middle
+func tabWindow(labels []string, at, width, gap int) (from, to int) {
+	size := func(i int) int { return ansi.StringWidth(labels[i]) + 2 + gap }
+	all := 1 - gap
+	for i := range labels {
+		all += size(i)
+	}
+	if all <= width {
+		return 0, len(labels)
+	}
+	from, to = at, at+1
+	room := width - 2 - size(at)
+	for more := true; more; {
+		more = false
+		if to < len(labels) && size(to) <= room {
+			room, to, more = room-size(to), to+1, true
+		}
+		if from > 0 && size(from-1) <= room {
+			room, from, more = room-size(from-1), from-1, true
+		}
+	}
+	return from, to
 }
 
 // pageBody has all lines of the open section
@@ -139,7 +178,10 @@ func (m *model) pageBody() []string {
 	}
 	items := m.pageItems()
 	if p := d.parts[o.section]; p != nil {
+		var quiet emptyNote
 		switch {
+		case errors.As(p.err, &quiet):
+			return note(string(quiet))
 		case p.err != nil:
 			return []string{"  " + fg(t.bad).Render("Could not load: "+clean(p.err.Error()))}
 		case !p.loaded && len(items) == 0:
@@ -149,12 +191,14 @@ func (m *model) pageBody() []string {
 	if len(items) == 0 && o.section == softwareSection && o.filtered() {
 		return note("No software matches the filter. Escape removes it.")
 	}
+	spec := o.section.spec()
+	if len(items) == 0 && len(lines) == 0 && spec.empty != "" {
+		return note(spec.empty)
+	}
 	if len(items) == 0 && len(lines) == 0 {
 		return note(map[section]string{alarmsSection: "No active alarms", eventsSection: "No events", servicesSection: "No services",
-			configurationSection: "The device does not list its configurations (c8y_SupportedConfigurations)",
-			operationsSection:    fmt.Sprintf("No operations in the last %d days", activityDays),
-			measurementsSection:  fmt.Sprintf("No measurements in the last %d days", activityDays),
-			softwareSection:      "The device does not list its software"}[o.section])
+			operationsSection: fmt.Sprintf("No operations in the last %d days", activityDays),
+			softwareSection:   "The device does not list its software"}[o.section])
 	}
 	// the cursor is on an item, so an error stays above the items only when there are none
 	if len(items) == 0 {
@@ -166,16 +210,12 @@ func (m *model) pageBody() []string {
 			lines = append(lines, m.softwareLine(item, i == o.cursor, m.width-2))
 			continue
 		}
-		if o.section == measurementsSection {
-			lines = append(lines, m.valueLine(item, i == o.cursor, m.width-2))
-			continue
-		}
 		if o.section == eventsSection {
 			lines = append(lines, m.eventLine(item, i == o.cursor, m.width-2, ""))
 			continue
 		}
-		if o.section == configurationSection {
-			lines = append(lines, m.configLine(&item, i == o.cursor, m.width-2))
+		if spec.line != nil {
+			lines = append(lines, spec.line(m, &item, i == o.cursor, m.width-2))
 			continue
 		}
 		lines = append(lines, m.itemLine(item, i == o.cursor, m.width-2))
@@ -286,8 +326,8 @@ func (m *model) softwareLine(item Item, cursor bool, width int) string {
 		base.Foreground(m.theme.subtle).Render(" "+pad(item.Kind, kind)), width, base)
 }
 
-// valueLine is one series of measurements
-func (m *model) valueLine(item Item, cursor bool, width int) string {
+// valueLine is one series of measurements. A heading has the name of the last column
+func (m *model) valueLine(item Item, cursor bool, width int, heading string) string {
 	base, bar := lipgloss.NewStyle(), " "
 	if cursor {
 		base, bar = base.Background(m.theme.row), symBar
@@ -297,15 +337,27 @@ func (m *model) valueLine(item Item, cursor bool, width int) string {
 	if item.Values != nil {
 		chart = max(0, min(40, width-70))
 	}
-	if width < 60 || item.Time.IsZero() {
+	when := m.ago(item.Time)
+	if heading != "" {
+		// the column of the small chart is there as soon as the values are
+		chart, when = max(0, min(40, width-70)), heading
+		subtle = base.Foreground(m.theme.subtle)
+	}
+	if width < 60 || (item.Time.IsZero() && heading == "") {
 		whenWide = 0
 	}
 	name := max(8, min(64, width-valueWide-whenWide-chart-6))
-	line := base.Foreground(m.theme.accent).Render(bar) + base.Render(" "+pad(item.Title, name)+" ") + base.Bold(true).Render(pad(item.Value, valueWide))
-	if chart > 0 {
+	title, value := base, base.Bold(true)
+	if heading != "" {
+		title, value = subtle, subtle
+	}
+	line := base.Foreground(m.theme.accent).Render(bar) + base.Render(" ") + title.Render(pad(item.Title, name)) + base.Render(" ") + value.Render(pad(item.Value, valueWide))
+	if heading != "" && chart > 0 {
+		line += subtle.Render(" "+pad("", chart)) + base.Render("  ")
+	} else if chart > 0 {
 		line += base.Foreground(m.theme.info).Render(" "+sparkline(item.Values, chart)) + base.Render("  ")
 	}
-	line += subtle.Render(pad(m.ago(item.Time), whenWide))
+	line += subtle.Render(pad(when, whenWide))
 	return padStyled(line, width, base)
 }
 
@@ -413,6 +465,7 @@ func (m *model) overview(row Row, d *detail, width, items int) []string {
 		groups = append(groups, clean(parent.String()))
 	}
 	add("Groups", strings.Join(groups, ", "))
+	add("Parent", get("deviceParents.references.0.managedObject.name")) // the direct one comes first
 	if d == nil || !d.loaded || (d.activity.Alarms == nil && d.activity.Operations == nil) {
 		return lines
 	}
@@ -713,6 +766,9 @@ func stateText(state string) string { return strings.ToLower(strings.ReplaceAll(
 // gridOverview has the values of a row, first the ones of the columns
 func (m *model) gridOverview(l list, row Row, width int) []string {
 	t, spec := m.theme, l.spec()
+	if l.isUsage() {
+		return m.usageOverview(l, row, width)
+	}
 	var lines []string
 	wide := 12
 	if width > 50 {
@@ -751,6 +807,20 @@ func (m *model) gridOverview(l list, row Row, width int) []string {
 	}
 	names := map[string]string{"creationTime": "Created", "lastUpdated": "Updated", "owner": "Owner", "type": "Type", "count": "Count", "contextPath": "Path", "key": "Key", "creationRamp": "Ramp", "description": "Description", "status": "Status",
 		"firstOccurrenceTime": "First seen", "deviceId": "Device ID", "bulkOperationId": "Bulk operation"}
+	if l == profilesList {
+		last := ""
+		entries := profileEntries(row.Doc)
+		for _, e := range entries {
+			label := ""
+			if e.kind != last {
+				label, last = map[string]string{"firmware": "Firmware", "software": "Software", "configuration": "Config"}[e.kind], e.kind
+			}
+			add(label, e.text())
+		}
+		if len(entries) == 0 {
+			add("Installs", "nothing yet")
+		}
+	}
 	if !row.Time.IsZero() {
 		add(spec.cols[len(spec.cols)-1], row.Time.Local().Format("2006-01-02 15:04")+"  "+m.ago(row.Time))
 	}

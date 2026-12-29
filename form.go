@@ -40,6 +40,8 @@ type formField struct {
 	picked []Row
 	// query limits the rows, e.g. to the versions of the software in another field
 	query func(f *form) (*Group, error)
+	// of is the field which query reads. Without it, each change removes what was chosen
+	of string
 }
 
 func (f *formField) empty() bool {
@@ -182,7 +184,7 @@ func (f *formField) choice() int {
 // changed removes what was chosen for another value, e.g. the version of another software
 func (f *form) changed(name string) {
 	for i := range f.fields {
-		if f.fields[i].query != nil && f.fields[i].name != name {
+		if f.fields[i].query != nil && f.fields[i].name != name && (f.fields[i].of == "" || f.fields[i].of == name) {
 			f.fields[i].picked = nil
 		}
 	}
@@ -295,6 +297,11 @@ func (m *model) formLines(width int) []string {
 type menuItem struct {
 	key, label, note string
 	do               func() tea.Cmd
+
+	// only for the actions of a section
+	short   string // for the line with the keys. Empty if it is only in the menu
+	reads   bool   // changes nothing, so it is possible in each mode
+	deletes bool   // needs a mode which can delete
 }
 
 // menu is a list of actions or lists. If the entries have keys, these work at once and "/" starts
