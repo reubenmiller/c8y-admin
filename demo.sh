@@ -2,7 +2,7 @@
 # Try the admin screen with sample data. No tenant is needed, and your own sessions, settings
 # and extensions are not read or changed.
 #
-#   extensions/c8y-admin/demo.sh [--mode dev|qual|prod] [--users 200] [--devices 250] [--delay 100ms] [--list alarms]
+#   ./demo.sh [--mode dev|qual|prod] [--users 200] [--devices 250] [--delay 100ms] [--list alarms]
 #
 #   --mode   session mode: dev allows everything, qual no removing, prod is read-only
 #   --users  number of users to create
@@ -10,7 +10,7 @@
 #   --list   the first list, e.g. alarms
 #   --delay  extra time for each request, to feel like a tenant. 0 turns it off
 #
-# It builds c8y and the fake server of this checkout, and installs the extension in a
+# It builds c8y and the fake server (their versions are in demo/tools/go.mod), and installs the extension in a
 # temporary home folder. Everything is stopped and deleted at the end.
 set -euo pipefail
 
@@ -32,7 +32,6 @@ while [ $# -gt 0 ]; do
 done
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/../.." && pwd)"
 
 # Forget the active session and all c8y settings of the caller
 unset $(env | sed -n 's/^\(C8Y_[A-Za-z0-9_]*\)=.*/\1/p') BW_SESSION
@@ -51,7 +50,7 @@ trap 'exit 130' INT TERM
 echo "Building (the first time takes a minute or two)"
 mkdir -p "$WORK/bin" "$WORK/ext/bin" "$WORK/home"
 BUILDS=()
-(cd "$ROOT" && go build -o "$WORK/bin/" ./cmd/c8y github.com/reubenmiller/go-c8y/v2/cmd/c8y-fakeserver) & BUILDS+=($!)
+(cd "$HERE/demo/tools" && go build -o "$WORK/bin/" github.com/reubenmiller/go-c8y-cli/v2/cmd/c8y github.com/reubenmiller/go-c8y/v2/cmd/c8y-fakeserver) & BUILDS+=($!)
 (cd "$HERE" && go build -o "$WORK/ext/bin/c8y-admin" . && go build -o "$WORK/bin/" ./demo/proxy) & BUILDS+=($!)
 for pid in "${BUILDS[@]}"; do wait "$pid"; done
 cp "$HERE/extension.yaml" "$WORK/ext/"

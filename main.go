@@ -1,5 +1,4 @@
-// c8y-admin is a trial of a full-screen administration, as an extension for
-// go-c8y-cli:
+// c8y-admin is a full-screen administration in the terminal, as an extension for go-c8y-cli:
 //
 //	go build -o bin/c8y-admin .
 //	c8y extensions install .
@@ -74,7 +73,7 @@ func run(cmd *cobra.Command, args []string) error {
 func main() {
 	root := extsdk.NewRootCommand("c8y-admin")
 	root.Use = "c8y-admin [list]"
-	root.Short = "Full-screen administration of devices, users and the tenant (trial)"
+	root.Short = "Full-screen administration of devices, users and the tenant"
 	root.Long = root.Short + "\n\nLists: " + strings.Join(listNames(), ", ")
 	root.Args = cobra.MaximumNArgs(1)
 	root.ValidArgs = listNames()

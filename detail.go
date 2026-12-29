@@ -179,10 +179,13 @@ func (m *model) readAgain(msg refreshMsg) {
 	if msg.id != m.refresh || m.focus != onPage || m.open.key != msg.key {
 		return
 	}
+	// this needs a request for each file, and only changes after an operation. Such a change can be
+	// known already, but not read yet
+	p := m.details[msg.key].parts[configurationSection]
+	old := p != nil && p.old
 	m.outdated(msg.key.list, msg.key.id)
-	// this needs a request for each file, and only changes after an operation
-	if p := m.details[msg.key].parts[configurationSection]; p != nil {
-		p.old = false
+	if p != nil {
+		p.old = old
 	}
 }
 

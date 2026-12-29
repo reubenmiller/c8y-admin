@@ -1007,8 +1007,15 @@ func TestE2EConfiguration(t *testing.T) {
 		t.Error(doc)
 	}
 	term.send("g")
-	time.Sleep(2 * time.Second) // until the device has sent it again
-	term.send("\r")
+	for range 10 { // until the device has sent it again
+		term.send("\r")
+		term.wait("of Valve 102, read")
+		if strings.Contains(term.text(), "port = 8884") {
+			break
+		}
+		term.esc()
+		time.Sleep(500 * time.Millisecond)
+	}
 	term.wait("port = 8884")
 	term.esc()
 	term.send("p")

@@ -128,6 +128,21 @@ func TestFileNameOfAConfiguration(t *testing.T) {
 	}
 }
 
+func TestRefreshKeepsWhatIsOutdated(t *testing.T) {
+	_, m := startConfig(t, "dev")
+	part := m.details[m.open.key].parts[configurationSection]
+	msg := refreshMsg{m.open.key, m.refresh}
+	m.readAgain(msg)
+	if part.old {
+		t.Error("the regular refresh reads the configurations again")
+	}
+	m.outdated(devicesList, m.open.key.id) // after an operation
+	m.readAgain(msg)
+	if !part.old {
+		t.Error("the refresh forgets that an operation changed the configurations")
+	}
+}
+
 func startSoftware(t *testing.T) (*fakeBackend, *model) {
 	t.Helper()
 	b, m := startDevices(t, "dev")

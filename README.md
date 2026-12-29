@@ -1,6 +1,6 @@
-# c8y-admin: full-screen lists for administration (trial)
+# c8y-admin
 
-A trial for [docs/proposals/tui.md](../../docs/proposals/tui.md): is a k9s-like screen quicker than typing commands or using the web UI? It may be thrown away.
+A full-screen administration for Cumulocity in the terminal, as an extension for [go-c8y-cli](https://github.com/reubenmiller/go-c8y-cli). There is no release yet: build it yourself, see below.
 
 It covers what is used most in Device management and Administration of the web UI:
 
@@ -27,10 +27,10 @@ The panel at the right shows the details of the row at the cursor, or of all sel
 ## Try it with sample data
 
 ```bash
-extensions/c8y-admin/demo.sh
+./demo.sh
 ```
 
-This needs Go and no tenant. It builds c8y and the fake server of this checkout, creates 200 users, 250 devices and 24 tenants, and opens the screen in a temporary home folder. Your sessions, settings and extensions are not used. Everything is deleted at the end.
+This needs Go and no tenant. It builds c8y and the fake server (their versions are in [demo/tools/go.mod](demo/tools/go.mod)), creates 200 users, 250 devices and 24 tenants, and opens the screen in a temporary home folder. Your sessions, settings and extensions are not used. Everything is deleted at the end.
 
 - Each request waits 100 ms, to feel like a tenant. Change it with `--delay 300ms` or `--delay 0`.
 - `--mode prod` starts it read-only. `--mode qual` does not allow deleting anything, or removing users from groups.
@@ -43,7 +43,7 @@ This needs Go and no tenant. It builds c8y and the fake server of this checkout,
 It works with c8y v2.60.0 and the v3 beta. An extension is shared by both. Activate a session with `set-session` first, then:
 
 ```bash
-cd extensions/c8y-admin && GOWORK=off go build -o bin/c8y-admin . && c8y extensions install .
+go build -o bin/c8y-admin . && c8y extensions install .
 ```
 
 ```bash
