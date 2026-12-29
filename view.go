@@ -204,13 +204,13 @@ func (m *model) listFrame(width int) []string {
 		f.color = t.accent
 	}
 	f.title = bold.Render(p.title())
-	count := fmt.Sprintf("%d of %d", len(p.shown), len(p.all))
-	if len(p.shown) == len(p.all) {
+	count := fmt.Sprintf("%d of %d", len(p.rows()), len(p.all))
+	if len(p.rows()) == len(p.all) {
 		count = p.count()
 	}
 	if n := len(p.marked); n > 0 {
 		hidden := n
-		for _, row := range p.shown {
+		for _, row := range p.rows() {
 			if p.isMarked(row.ID) {
 				hidden--
 			}
@@ -282,6 +282,8 @@ func (m *model) clickRow(i int, mark bool) tea.Cmd {
 		m.focus, m.notice, p.cursor = onList, "", i
 		if mark {
 			p.toggleMark(p.shown[i])
+		} else if branch := p.shown[i]; branch.Branch {
+			p.fold(branch.Title, !p.folded[branch.Title])
 		}
 	}
 	return nil
@@ -376,6 +378,9 @@ func (m *model) gridColumns(p *page, width int) []int {
 			need[i] = 0 // no row has a value
 		}
 	}
+	if p.tree() {
+		need[1] = 0 // it is the branch
+	}
 	last := len(names) - 1
 	if timed {
 		need[last] = max(need[last], 11)
@@ -449,6 +454,13 @@ func (m *model) gridNames(p *page, widths []int, width int) string {
 
 func (m *model) gridRow(p *page, i int, widths []int, words []string, width int) string {
 	t, row := m.theme, p.shown[i]
+	if row.Branch {
+		return m.branchLine(p, i, words, width)
+	}
+	title := row.Title
+	if p.tree() {
+		title = "  " + title
+	}
 	base, bar := lipgloss.NewStyle(), " "
 	if i == p.cursor {
 		base, bar = base.Background(t.row), symBar
@@ -463,6 +475,9 @@ func (m *model) gridRow(p *page, i int, widths []int, words []string, width int)
 		text = subtle
 	}
 	icon, style := m.statusIcon(row.State)
+	if p.tree() && row.State == "" {
+		icon = " " // the branches have a symbol here
+	}
 	style = style.Background(base.GetBackground())
 	if m.busy(p.list, row.ID) {
 		icon, style = spinner[m.spin%len(spinner)], base.Foreground(t.accent)
@@ -470,7 +485,7 @@ func (m *model) gridRow(p *page, i int, widths []int, words []string, width int)
 	cell := func(s string, w int, style lipgloss.Style) string {
 		return highlight(pad(s, w), words, style, style.Foreground(t.accent).Underline(true))
 	}
-	line := base.Foreground(t.accent).Render(bar) + mark + style.Render(icon) + base.Render(" ") + cell(row.Title, widths[0], text)
+	line := base.Foreground(t.accent).Render(bar) + mark + style.Render(icon) + base.Render(" ") + cell(title, widths[0], text)
 	state := stateText(row.State)
 	for n, value := range row.Cells {
 		if n+1 >= len(widths) || widths[n+1] == 0 {
@@ -877,6 +892,9 @@ func progressBar(done, all, width int) string {
 
 // enterLabel says what enter does in the list
 func (m *model) enterLabel() string {
+	if _, ok := m.page().branch(); ok {
+		return "fold"
+	}
 	switch m.list {
 	case deviceGroupsList, smartGroupsList:
 		return "devices"

@@ -896,7 +896,12 @@ func newTenant(m *model, _ []Row) tea.Cmd {
 }
 
 func newOption(m *model, _ []Row) tea.Cmd {
-	m.ask(form{title: "New option", fields: []formField{{name: "category", label: "Category", needed: true}, {name: "key", label: "Key", needed: true}, {name: "value", label: "Value", needed: true}},
+	// most likely it belongs to the category at the cursor
+	category, at := "", 0
+	if p := m.page(); p.list == optionsList && p.cursor < len(p.shown) {
+		category, at = branchOf(p.shown[p.cursor]), 1
+	}
+	m.ask(form{title: "New option", at: at, fields: []formField{{name: "category", label: "Category", needed: true, value: category}, {name: "key", label: "Key", needed: true}, {name: "value", label: "Value", needed: true}},
 		note: "A key which starts with \"credentials.\" is stored encrypted.", done: func(f *form) tea.Cmd {
 			return m.run(optionsList, create("option", f.value("key"), typed(f, []string{"tenantoptions", "create", "--key", placeholder}, "category", "value")))
 		}})

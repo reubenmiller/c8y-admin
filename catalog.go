@@ -88,6 +88,8 @@ type listSpec struct {
 	// filter are the choices of the filter
 	filter []formField
 	row    func(doc gjson.Result) Row
+	// tree shows the rows below the value of their first cell
+	tree bool
 	// edits is the command which changes the JSON of a row
 	edits string
 }
@@ -256,7 +258,8 @@ var specs = map[list]*listSpec{
 		}},
 	tenantsList: {arg: "tenants", title: "Tenants", noun: "tenant", cols: []string{"Tenant", "Company", "Applications"},
 		hint: "tenant, company, domain or state", in: "application", edits: "tenants"},
-	optionsList: {arg: "options", title: "Options", noun: "tenant option", cols: []string{"Key", "Category", "Value"},
+	optionsList: {arg: "options", title: "Options", noun: "tenant option", cols: []string{"Category and key", "Category", "Value"}, tree: true,
+		hint: "category, key or value",
 		path: "/tenant/options", key: "options", doc: "/tenant/options/",
 		row: func(doc gjson.Result) Row {
 			return Row{ID: text(doc, "category") + "/" + text(doc, "key"), Title: text(doc, "key"), Cells: []string{text(doc, "category"), text(doc, "value")}}

@@ -45,6 +45,7 @@ type Row struct {
 	Cells  []string  // the columns after the title, for the lists which are only described by a listSpec
 	Time   time.Time // is shown in the last column
 	Source string    // id of the device
+	Branch bool      // is not from the server, but has the rows of a tree below it
 }
 
 // Group is what rows can be in: a user group (a global role in the web UI) for users, and a

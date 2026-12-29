@@ -30,8 +30,12 @@ func drag(m *model, fromX, fromY, toX, toY int) {
 func startCopy(t *testing.T) (*fakeBackend, *model, *[]string) {
 	b, m := startDevices(t, "dev")
 	copied := &[]string{}
-	m.copyText = func(s string) tea.Cmd { *copied = append(*copied, s); return nil }
+	m.copyText = copyTo(copied)
 	return b, m, copied
+}
+
+func copyTo(copied *[]string) func(string) tea.Cmd {
+	return func(s string) tea.Cmd { *copied = append(*copied, s); return nil }
 }
 
 func wantCopied(t *testing.T, copied *[]string, want string) {

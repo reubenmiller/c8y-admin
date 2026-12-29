@@ -465,6 +465,9 @@ func (m *model) helpLines() []string {
 			help = append(help, [2]string{a.key, a.label})
 		}
 	}
+	if m.list.spec().tree {
+		help = append(help, [2]string{"enter  h l", "fold, unfold"}, [2]string{"z", "fold or unfold all"})
+	}
 	help = append(help, [][2]string{
 		{"u", "undo the last change"},
 		{"c", "changes, errors and commands"},

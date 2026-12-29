@@ -897,7 +897,10 @@ func TestE2EAdministration(t *testing.T) {
 	term.wait("✓ Deleted 2 device requests", "0 of 6")
 
 	term.send(":options\r")
-	term.wait("demo.settings", "interval")
+	term.wait("▾ demo.settings  3", "interval")
+	term.snap("52-tree")
+	term.send("z")
+	term.wait("▸ demo.settings  3")
 	term.send("/interval\re")
 	term.wait("Value of interval")
 	term.send("\x1545\r")

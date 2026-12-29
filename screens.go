@@ -445,7 +445,11 @@ func (m *model) remotePanel(x, width int) []string {
 	}
 	var lines []string
 	var hints [][2]string
-	if len(rows) == 1 {
+	if branch, ok := p.branch(); ok && len(p.marked) == 0 {
+		f.title = bold.Render(branch.Title)
+		lines = m.branchPanel(branch.Title, inner-2, height-2)
+		hints = [][2]string{{"enter", "fold"}, {"x", "actions for all"}}
+	} else if len(rows) == 1 {
 		row := rows[0]
 		f.title = bold.Render(row.Title)
 		d := m.details[detailKey{p.list, row.ID}]

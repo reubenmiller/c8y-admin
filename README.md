@@ -89,6 +89,7 @@ Without a selection, the row at the cursor is used. The most important keys of a
 | Registration | `m` accept |
 | Users | `g` groups, `e` enable, `d` disable |
 | Tenants | `g` applications |
+| Options | a tree by category. Enter, `h` and `l` fold and unfold a category, `z` all of them. An action on a category is for all options in it |
 
 On the page of a device, `tab` or `1` to `9` go to another part, enter shows a whole entry, and `L` opens the part as a list where you can select.
 

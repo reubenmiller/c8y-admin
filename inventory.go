@@ -176,9 +176,6 @@ func (b *tenantBackend) Find(q Query) ([]Row, bool, error) {
 		for _, doc := range docs {
 			rows = append(rows, makeRow(q.List, doc))
 		}
-		if q.List == optionsList {
-			slices.SortStableFunc(rows, func(a, b Row) int { return strings.Compare(strings.ToLower(a.ID), strings.ToLower(b.ID)) })
-		}
 		if q.List == bulkOperationsList {
 			b.nameGroups(ctx, rows)
 		}

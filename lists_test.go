@@ -214,7 +214,7 @@ func TestRegisterSeveralDevices(t *testing.T) {
 
 func TestOptionsAreDeletedByCategory(t *testing.T) {
 	b, m := startList(t, optionsList, "dev", `{"category":"a","key":"x","value":"1"}`, `{"category":"b","key":"x","value":"2"}`, `{"category":"a","key":"y","value":"3"}`)
-	press(m, "e backspace 5 enter")
+	press(m, "down e backspace 5 enter")
 	wantText(t, m, "Change the value of x?", "− 1", "+ 5")
 	press(m, "esc a D y")
 	slices.Sort(b.ran)

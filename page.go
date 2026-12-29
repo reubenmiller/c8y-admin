@@ -44,6 +44,8 @@ type page struct {
 	only    *Group            // show only the rows in this group
 	onlyIDs map[string]bool   // nil while loading
 	shown   []Row
+	matches []Row           // only in a tree: the rows without the branches, also the folded ones
+	folded  map[string]bool // the branches of a tree which are folded
 	cursor  int
 	offset  int
 	marked  map[string]Row
@@ -209,7 +211,7 @@ func (p *page) addRows(rows []Row) {
 
 // replace updates one row which was read again
 func (p *page) replace(row Row) {
-	for _, rows := range [][]Row{p.all, p.shown} {
+	for _, rows := range [][]Row{p.all, p.shown, p.matches} {
 		if i := slices.IndexFunc(rows, func(r Row) bool { return r.ID == row.ID }); i >= 0 {
 			rows[i] = row
 		}
@@ -244,7 +246,7 @@ func (p *page) loadOnly() tea.Cmd {
 func (p *page) showOnly(group *Group) tea.Cmd {
 	p.only, p.onlyIDs = group, nil
 	if p.list.remote() {
-		p.all, p.shown, p.cursor, p.loaded = nil, nil, 0, false
+		p.all, p.shown, p.matches, p.cursor, p.loaded = nil, nil, nil, 0, false
 		return p.load()
 	}
 	p.applyFilter()
@@ -252,6 +254,9 @@ func (p *page) showOnly(group *Group) tea.Cmd {
 }
 
 func (p *page) setRows(rows []Row) {
+	if p.tree() {
+		slices.SortStableFunc(rows, byBranch)
+	}
 	p.all, p.loaded = rows, true
 	p.titleWide, p.nameWide = 0, 0
 	p.wide = make([]int, len(p.list.spec().cols))
@@ -266,6 +271,9 @@ func (p *page) setRows(rows []Row) {
 				p.wide[i] = max(p.wide[i], ansi.StringWidth(cell))
 			}
 		}
+	}
+	if p.tree() {
+		p.titleWide += 2 // they are below the branches
 	}
 	for id := range p.marked {
 		// a list can have only the rows of the search
@@ -347,6 +355,9 @@ func (p *page) applyFilter() {
 		}
 		p.shown = append(p.shown, row)
 	}
+	if p.tree() {
+		p.addBranches(current)
+	}
 }
 
 func (p *page) move(by int) { p.cursor = max(0, min(p.cursor+by, len(p.shown)-1)) }
@@ -366,6 +377,8 @@ func (p *page) selection() []Row {
 		rows = slices.SortedFunc(maps.Values(p.marked), func(a, b Row) int {
 			return cmp.Or(strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)), strings.Compare(a.ID, b.ID))
 		})
+	} else if branch, ok := p.branch(); ok {
+		return p.inBranch(branch.Title)
 	} else if p.cursor < len(p.shown) {
 		rows = append(rows, p.shown[p.cursor])
 	}
@@ -375,6 +388,10 @@ func (p *page) selection() []Row {
 func (p *page) isMarked(id string) bool { _, ok := p.marked[id]; return ok }
 
 func (p *page) toggleMark(row Row) {
+	if row.Branch {
+		p.toggleAll(p.inBranch(row.Title))
+		return
+	}
 	if p.isMarked(row.ID) {
 		delete(p.marked, row.ID)
 	} else {
@@ -383,9 +400,12 @@ func (p *page) toggleMark(row Row) {
 }
 
 // markShown marks all rows of the filter, or removes the marks if all of them have one
-func (p *page) markShown() {
-	all := !slices.ContainsFunc(p.shown, func(row Row) bool { return !p.isMarked(row.ID) })
-	for _, row := range p.shown {
+func (p *page) markShown() { p.toggleAll(p.rows()) }
+
+// toggleAll selects the rows, or none of them if all are selected already
+func (p *page) toggleAll(rows []Row) {
+	all := !slices.ContainsFunc(rows, func(row Row) bool { return !p.isMarked(row.ID) })
+	for _, row := range rows {
 		if all {
 			delete(p.marked, row.ID)
 		} else {

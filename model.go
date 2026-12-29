@@ -551,7 +551,7 @@ func (m *model) searchKey(key, text string) tea.Cmd {
 func (m *model) listKey(key string) tea.Cmd {
 	m.notice = ""
 	p := m.page()
-	if m.moveKey(key) {
+	if m.moveKey(key) || p.treeKeys(key) {
 		return nil
 	}
 	switch key {
@@ -680,7 +680,7 @@ func (m *model) back() tea.Cmd {
 	m.trail = m.trail[:len(m.trail)-1]
 	// the next time the list is complete
 	p := m.page()
-	p.only, p.all, p.shown, p.loaded = nil, nil, nil, false
+	p.only, p.all, p.shown, p.matches, p.loaded = nil, nil, nil, nil, false
 	m.list, m.open = last.list, last.open
 	if m.open != nil {
 		m.focus = onPage
@@ -723,7 +723,7 @@ func (p *page) filtered() bool {
 
 func (p *page) setFilter(values map[string]string) tea.Cmd {
 	p.filter = values
-	p.all, p.shown, p.cursor, p.loaded = nil, nil, 0, false
+	p.all, p.shown, p.matches, p.cursor, p.loaded = nil, nil, nil, 0, false
 	return p.load()
 }
 
@@ -776,7 +776,7 @@ type allMsg struct {
 func (m *model) selectAll() tea.Cmd {
 	p := m.page()
 	if !p.more {
-		for _, row := range p.shown {
+		for _, row := range p.rows() {
 			p.marked[row.ID] = row
 		}
 		return nil
@@ -810,7 +810,7 @@ func (m *model) allRead(msg allMsg) tea.Cmd {
 	p.nextPage = len(msg.rows)/p.list.pageSize() + 1
 	p.all = nil
 	p.addRows(msg.rows)
-	for _, row := range p.shown {
+	for _, row := range p.rows() {
 		p.marked[row.ID] = row
 	}
 	if msg.more {
