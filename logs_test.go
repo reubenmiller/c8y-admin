@@ -151,3 +151,19 @@ func TestDeviceWithoutLogs(t *testing.T) {
 	press(m, "g")
 	wantText(t, m, "Get a log file from Pump 1", "name of the log")
 }
+
+func TestFileUsesTheWidthForLongLines(t *testing.T) {
+	_, m := startDevices(t, "dev")
+	m.popup, m.file.text = filePopup, []byte("short\n")
+	if wide := m.popupWidth(); wide != 100 {
+		t.Error(wide)
+	}
+	m.file.text = []byte("short\n" + strings.Repeat("x", 110) + "\n")
+	if wide := m.popupWidth(); wide != 117 {
+		t.Error(wide)
+	}
+	m.file.text = []byte(strings.Repeat("x", 500))
+	if wide := m.popupWidth(); wide != m.width-4 {
+		t.Error(wide)
+	}
+}

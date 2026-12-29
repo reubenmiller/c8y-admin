@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,11 @@ func (m *model) popupWidth() int {
 	}
 	if m.popup == resultPopup || m.popup == itemPopup || m.popup == filePopup || (m.popup == confirmPopup && len(m.proposed.commands[0].Preview) > 0) {
 		wide = max(wide, min(m.width-4, 100))
+	}
+	if m.popup == filePopup {
+		for line := range bytes.Lines(m.file.text) { // long lines of a log need the whole screen
+			wide = max(wide, min(m.width-4, len(line)+6))
+		}
 	}
 	return wide
 }

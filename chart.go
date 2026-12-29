@@ -511,7 +511,7 @@ func (m *model) chartFooter(d *seriesData, width int) []string {
 	step := "All values are shown."
 	if d.step > 0 {
 		unitName := map[time.Duration]string{time.Minute: "minute", time.Hour: "hour", day1: "day"}[d.step]
-		step = fmt.Sprintf("1 value per %s. Line: the middle. Shaded: lowest to highest.", unitName)
+		step = fmt.Sprintf("At most 1 value per %s. Line: the middle. Shaded: lowest to highest.", unitName)
 	}
 	if d.incomplete {
 		step = "Only a part of the values: the server sends no more. Choose a shorter period."
