@@ -454,6 +454,7 @@ func (m *model) helpLines() []string {
 		{"v", "JSON of the row"},
 		{"esc", "clear the search and the selection, go back"},
 		{"r", "reload"},
+		{"R", "alarms, events, operations: pause or continue the live updates"},
 		{"", "Selection"},
 		{"space", "select a row"},
 		{"a  A", "select all shown rows, all matches on the server"},
@@ -476,8 +477,15 @@ func (m *model) helpLines() []string {
 		{"L", "the section as a list, to select several"},
 		{"O", "show or hide the operations at the bottom"},
 		{"/  f", "software: filter, next type"},
+		{"enter", "measurements: the chart of a series"},
 		{"g  e", "configuration: get it from the device, edit and send"},
 		{"p  i", "configuration: send one of the repository, or a file"},
+		{"", "Chart of measurements"},
+		{"t", "period: 1 hour to 30 days, or from and to"},
+		{"← →  + -", "earlier, later, zoom"},
+		{"0  r", "back to the newest values, read again"},
+		{"↑↓  n p", "next or previous series"},
+		{"y  x", "copy the values as CSV, menu"},
 		{"", "JSON"},
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
 		{"-  +", "hide the property, show only this one"},
@@ -494,6 +502,7 @@ func (m *model) helpLines() []string {
 		{symOn + "  " + symOff, "enabled or available, or not"},
 		{symYes + "  " + symSome, "all or some of the selected rows have it"},
 		{symAdd + "  " + symRemove, "will be added, removed"},
+		{"•", "new row of a live list"},
 	}...)
 	for _, line := range help {
 		if line[0] == "" {

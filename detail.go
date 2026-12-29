@@ -104,6 +104,7 @@ func (o *openPage) sections() []section {
 
 // openRow shows the page of a row
 func (m *model) openRow(l list, row Row, s section) {
+	m.chart = nil
 	m.open = &openPage{key: detailKey{l, row.ID}, row: row, section: s}
 	m.focus = onPage
 	m.outdated(l, row.ID)
@@ -120,7 +121,7 @@ func (m *model) readPart() tea.Cmd {
 	key, s := m.open.key, m.open.section
 	d := m.details[key]
 	spec := s.spec()
-	if d == nil || (spec.read == nil && !slices.Contains([]section{eventsSection, measurementsSection, servicesSection}, s)) {
+	if d == nil || (spec.read == nil && !slices.Contains([]section{eventsSection, servicesSection}, s)) {
 		return nil
 	}
 	if p := d.parts[s]; p != nil && (p.loading || (p.loaded && !p.old)) {
@@ -139,11 +140,6 @@ func (m *model) readPart() tea.Cmd {
 	backend, doc := m.backend, d.doc
 	return func() tea.Msg {
 		msg := partMsg{key: key, section: s}
-		if s == measurementsSection {
-			docs, err := backend.Measurements(key.id)
-			msg.items, msg.err = seriesItems(docs), err
-			return msg
-		}
 		if spec.read != nil {
 			msg.items, msg.err = spec.read(backend, key.id, doc)
 			return msg
@@ -364,6 +360,9 @@ func isLink(name string) bool {
 
 func (m *model) pageKey(key, text string) tea.Cmd {
 	m.notice = ""
+	if m.chartShown() {
+		return m.chartKey(key)
+	}
 	o := m.open
 	if v := m.openTree(); v != nil {
 		if cmd, ok := m.treeKey(v, key, text); ok {
