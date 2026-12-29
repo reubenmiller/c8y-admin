@@ -145,7 +145,7 @@ func TestActionMenu(t *testing.T) {
 	press(m, "a x")
 	wantText(t, m, "╭─ 3 devices", "Add to a group", "Set the availability interval")
 	lacksText(t, m, "Child devices") // only for one
-	press(m, "i n t e r v a l enter 3 x enter")
+	press(m, "/ i n t e r v a l enter 3 x enter")
 	wantText(t, m, "Minutes: must be a whole number")
 	press(m, "backspace 0 enter")
 	wantText(t, m, "Set the interval of 3 devices to 30 minutes?")
@@ -271,7 +271,7 @@ func TestFilterAndGoTo(t *testing.T) {
 	if q := b.finds[len(b.finds)-1]; q.String() != "$filter=(c8y_Availability.status eq 'AVAILABLE') $orderby=name" {
 		t.Error(q.String())
 	}
-	press(m, "x s m a r t enter")
+	press(m, "x / s m a r t enter")
 	wantText(t, m, "New smart group", "c8y_Availability.status eq 'AVAILABLE'")
 	press(m, "esc esc")
 	lacksText(t, m, "available ✕")
@@ -368,7 +368,7 @@ func TestNamesInTheDialog(t *testing.T) {
 
 func TestDescriptionOfARole(t *testing.T) {
 	b, m := startList(t, rolesList, "dev", `{"id":"1","name":"admins","description":"old"}`)
-	press(m, "x d e s c enter w enter y")
+	press(m, "x / d e s c enter w enter y")
 	wantRan(t, b, "usergroups update --id 1 --name admins --description oldw --force")
 }
 

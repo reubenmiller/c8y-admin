@@ -943,6 +943,11 @@ func (m *model) keyLine(y int) string {
 		keys, last = []string{"e", "edit again", "esc", "discard"}, nil
 	case m.popup == menuPopup:
 		keys, last = []string{"enter", "choose", "type", "filter", "esc", "close"}, nil
+		if m.menu.keyed && !m.menu.typing {
+			keys = []string{"enter", "choose", "a key on the right", "starts its action", "/", "filter", "esc", "close"}
+		} else if m.menu.keyed {
+			keys[5] = "clear"
+		}
 	case m.popup == rowsPopup:
 		keys, last = []string{"enter", "choose", "type", "search", "esc", "back"}, nil
 		if m.picker.many {

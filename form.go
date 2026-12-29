@@ -297,10 +297,13 @@ type menuItem struct {
 	do               func() tea.Cmd
 }
 
-// menu is a list of actions or lists, which is filtered by typing
+// menu is a list of actions or lists. If the entries have keys, these work at once and "/" starts
+// the filter. Otherwise typing filters
 type menu struct {
-	title string
-	items []menuItem
+	title  string
+	items  []menuItem
+	keyed  bool
+	typing bool
 	groupList
 }
 
@@ -317,7 +320,8 @@ func (n *menu) shown() []menuItem {
 }
 
 func (m *model) openMenu(title string, items []menuItem) {
-	m.menu = &menu{title: title, items: items}
+	keyed := slices.ContainsFunc(items, func(item menuItem) bool { return item.key != "" })
+	m.menu = &menu{title: title, items: items, keyed: keyed, typing: !keyed}
 	m.popup, m.scroll = menuPopup, 0
 }
 
@@ -329,6 +333,26 @@ func (m *model) menuKey(key, text string) tea.Cmd {
 		}
 		m.popup = noPopup
 		return items[m.menu.cursor].do()
+	}
+	if !m.menu.typing {
+		switch key {
+		case "/":
+			m.menu.typing = true
+			return nil
+		case "esc", "up", "down", "home", "end", "pgup", "pgdown":
+		default:
+			for _, item := range items {
+				if item.key == key {
+					m.popup = noPopup
+					return item.do()
+				}
+			}
+			return nil
+		}
+	}
+	if key == "esc" && m.menu.keyed && m.menu.typing {
+		m.menu.typing, m.menu.filter, m.menu.cursor = false, "", 0
+		return nil
 	}
 	if key == "space" && m.menu.filter == "" {
 		return nil
@@ -349,7 +373,11 @@ func (m *model) menuLines(width int) []string {
 			base, bar = base.Background(t.row).Bold(true), symBar
 		}
 		line := base.Foreground(t.accent).Render(bar) + base.Render(" "+item.label+"  ") + base.Bold(false).Foreground(t.subtle).Render(item.note)
-		key := base.Foreground(t.accent).Render(item.key + "  ")
+		color := t.accent
+		if m.menu.typing {
+			color = t.subtle // the keys are for the filter now
+		}
+		key := base.Foreground(color).Render(item.key + "  ")
 		lines = append(lines, padStyled(line, width-ansi.StringWidth(key), base)+key)
 	}
 	if len(items) == 0 {

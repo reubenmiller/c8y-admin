@@ -123,7 +123,9 @@ func (m *model) drawPopup(lines []string) []string {
 			}
 		}
 		filter := "  " + fg(t.accent).Bold(true).Render("/") + " " + typed + fg(t.accent).Render("▏")
-		if typed == "" {
+		if m.popup == menuPopup && !m.menu.typing {
+			filter = "  " + fg(t.subtle).Render("/ filter")
+		} else if typed == "" {
 			filter += fg(t.subtle).Render("type to filter")
 		}
 		head = []string{filter, ""}

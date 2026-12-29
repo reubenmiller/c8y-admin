@@ -948,7 +948,10 @@ func TestE2EConfiguration(t *testing.T) {
 	term.wait("─ Valve 102 ─", "Configuration")
 	term.send("7")
 	term.wait("mosquitto.conf", "tedge.toml", "not yet", "O hide")
-	term.send("\x1b[Bg") // the second one, without a question
+	term.send("\x1b[Bx")
+	term.wait("Get it from the device", "/ filter", "starts its action")
+	term.snap("69-menu")
+	term.send("g") // the key of the menu, without a question
 	term.wait("Get the configuration tedge.toml", "successful", "tedge.toml, ")
 	term.snap("70-configuration")
 	term.send("\r")

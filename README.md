@@ -60,7 +60,7 @@ c8y extensions delete admin
 
 | Key | |
 |---|---|
-| `x` | everything which can be done with the row or the selection. Type to filter, enter to choose |
+| `x` | everything which can be done with the row or the selection. Press the key of an action, or choose it with enter. `/` filters the actions |
 | `:` | go to a list: type a part of its name |
 | `1` to `4` | devices, repository, users, tenant. Each opens the list you used last |
 | `tab`, `←`, `→` | next and previous list |

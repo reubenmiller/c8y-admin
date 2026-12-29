@@ -465,7 +465,7 @@ func (m *model) paste(text string) tea.Cmd {
 	case m.popup == pickPopup:
 		m.pick = groupList{filter: m.pick.filter + text}
 	case m.popup == menuPopup:
-		m.menu.groupList = groupList{filter: m.menu.filter + text}
+		m.menu.groupList, m.menu.typing = groupList{filter: m.menu.filter + text}, true
 	case m.popup == rowsPopup:
 		return m.picker.setSearch(m.picker.search + text)
 	case m.popup == formPopup:

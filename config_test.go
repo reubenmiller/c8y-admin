@@ -186,9 +186,49 @@ func TestMenusWrapAround(t *testing.T) {
 	if m.menu.cursor != 0 {
 		t.Error("the wheel stops at the ends")
 	}
-	press(m, "z z z z up down") // nothing matches
+	press(m, "/ z z z z up down") // nothing matches
 	if m.menu.cursor != 0 {
 		t.Errorf("cursor %d", m.menu.cursor)
+	}
+}
+
+func TestKeysOfAMenu(t *testing.T) {
+	b, m := startConfig(t, "dev")
+	press(m, "x")
+	wantText(t, m, "/ filter", "starts its action")
+	press(m, "z space") // not a key of the menu
+	wantText(t, m, "Get it from the device")
+	press(m, "g")
+	if len(b.ran) != 1 || !strings.Contains(b.ran[0], getConfig) || m.popup != noPopup {
+		t.Errorf("%q", b.ran)
+	}
+	b.ran = nil
+	press(m, "x / g") // now it is the filter
+	wantText(t, m, "Get it from the device")
+	lacksText(t, m, "Send a file")
+	wantRan(t, b)
+	press(m, "esc")
+	wantText(t, m, "Send a file", "starts its action")
+	press(m, "esc")
+	if m.popup != noPopup {
+		t.Error("the menu is still open")
+	}
+	press(m, "esc x s")
+	wantText(t, m, "Shell command on Pump 1")
+	press(m, "esc o r e s t a") // without keys, typing filters
+	wantText(t, m, "Send to Pump 1", "Restart")
+	lacksText(t, m, "Install software")
+}
+
+func TestKeysOfAMenuAreUnique(t *testing.T) {
+	for l := range listCount {
+		seen := map[string]string{"/": "the filter", "enter": "choose"}
+		for _, a := range actionsOf(l) {
+			if a.key != "" && seen[a.key] != "" {
+				t.Errorf("%s: %q is for %q and %q", l.spec().title, a.key, seen[a.key], a.label)
+			}
+			seen[a.key] = a.label
+		}
 	}
 }
 
