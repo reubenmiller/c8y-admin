@@ -15,7 +15,7 @@ func (m *model) popupWidth() int {
 	if m.showCommands && (m.popup == confirmPopup || m.popup == changesPopup || m.popup == resultPopup) {
 		wide = max(12, min(m.width-4, 116))
 	}
-	if m.popup == resultPopup || m.popup == itemPopup || (m.popup == confirmPopup && len(m.proposed.commands[0].Preview) > 0) {
+	if m.popup == resultPopup || m.popup == itemPopup || m.popup == filePopup || (m.popup == confirmPopup && len(m.proposed.commands[0].Preview) > 0) {
 		wide = max(wide, min(m.width-4, 100))
 	}
 	return wide
@@ -92,6 +92,9 @@ func (m *model) drawPopup(lines []string) []string {
 		if m.showCommands {
 			body = append(m.commandLines(m.result.commands[0], wide-2), append([]string{""}, body...)...)
 		}
+	case filePopup:
+		f.title = bold.Render(m.file.item.Title) + "  " + fg(t.subtle).Render("of "+m.file.device.Title+", read "+m.ago(m.file.item.Time))
+		body = m.fileLines(wide - 2)
 	case itemPopup:
 		f.title = bold.Render(m.item.Title)
 		v = m.openTree()
@@ -290,6 +293,12 @@ func (m *model) confirmLines(width int) []string {
 		if cmd.Kind == doAction && len(cmd.Rows) == 1 && !cmd.New && len(j.commands) == 1 {
 			lines = append(lines, "    "+fg(t.subtle).Render(cmd.List.noun()+" "+clean(cmd.Rows[0].ID)))
 		}
+		if cmd.Note != "" {
+			lines = append(lines, "")
+			for _, line := range wrap(cmd.Note, max(6, width-6)) {
+				lines = append(lines, "  "+fg(t.subtle).Render(line))
+			}
+		}
 		if cmd.Warn != "" {
 			lines = append(lines, m.warnings([]string{cmd.Warn}, width)...)
 		}
@@ -458,8 +467,12 @@ func (m *model) helpLines() []string {
 		{"u", "undo the last change"},
 		{"c", "changes, errors and commands"},
 		{"", "Page of a device"},
-		{"tab  1 to 8", "sections"},
+		{"tab  1 to 9", "sections"},
 		{"L", "the section as a list, to select several"},
+		{"O", "show or hide the operations at the bottom"},
+		{"/  f", "software: filter, next type"},
+		{"g  e", "configuration: get it from the device, edit and send"},
+		{"p  i", "configuration: send one of the repository, or a file"},
 		{"", "JSON"},
 		{"/", "filter: name  -hide  =value  .exact.path  c8y_*"},
 		{"-  +", "hide the property, show only this one"},

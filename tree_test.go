@@ -97,6 +97,7 @@ func openJSON(t *testing.T, doc string) (*model, *[]string) {
 	b.docs["101"] = doc
 	copied := &[]string{}
 	m.copyText = func(s string) tea.Cmd { *copied = append(*copied, s); return nil }
+	m.hideOperations = true // space for the tree
 	press(m, "v")
 	return m, copied
 }

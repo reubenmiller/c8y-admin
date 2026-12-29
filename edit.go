@@ -309,6 +309,9 @@ type draft struct {
 	// operation is true if the text is a new operation for the targets, not a change of the row
 	operation bool
 	target    opTarget
+	// config is the type of a configuration. The text is its file, and the row is the device
+	config   string
+	outdated bool // the device has a newer file
 	// rows are several rows which get the same change. The text has what is the same in all of them
 	rows []Row
 }
@@ -389,6 +392,9 @@ func (m *model) edited(msg editedMsg) tea.Cmd {
 		return m.notify(noticeError, "Could not edit: "+msg.err.Error())
 	}
 	d.text = msg.text
+	if d.config != "" {
+		return m.editedConfiguration(d)
+	}
 	if d.operation {
 		return m.editedOperation(d)
 	}
@@ -533,7 +539,11 @@ func runEditor(d draft) tea.Cmd {
 	if err != nil {
 		return failed(err)
 	}
-	path := filepath.Join(folder, "edit.json")
+	name := "edit.json"
+	if d.config != "" {
+		name = fileName(d.config) // editors choose the colors by its extension
+	}
+	path := filepath.Join(folder, name)
 	if err := os.WriteFile(path, d.text, 0o600); err != nil {
 		_ = os.RemoveAll(folder)
 		return failed(err)

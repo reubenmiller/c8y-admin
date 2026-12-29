@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -375,7 +376,12 @@ type picker struct {
 }
 
 func (m *model) pickRows(title string, l list, only *Group, many bool, text string, done func([]Row) tea.Cmd) tea.Cmd {
+	return m.pickFiltered(title, l, only, nil, many, text, done)
+}
+
+func (m *model) pickFiltered(title string, l list, only *Group, filter map[string]string, many bool, text string, done func([]Row) tea.Cmd) tea.Cmd {
 	p := newPage(l, m.backend)
+	maps.Copy(p.filter, filter)
 	p.delay = m.page().delay
 	p.only, p.search = only, text
 	p.searching = text != ""
@@ -397,10 +403,18 @@ func (m *model) pickOf(title string, l list, rows []Row, many bool, done func([]
 func (m *model) pickerKey(key, text string) tea.Cmd {
 	p := m.picker
 	switch key {
-	case "up":
-		p.move(-1)
-	case "down":
-		p.move(1)
+	case "up", "down":
+		// the last row is one step before the first one, if all of them are known
+		switch last := len(p.shown) - 1; {
+		case key == "up" && p.cursor == 0 && !p.more:
+			p.move(last)
+		case key == "down" && p.cursor == last && !p.more:
+			p.move(-last)
+		case key == "up":
+			p.move(-1)
+		default:
+			p.move(1)
+		}
 	case "pgup":
 		p.move(-10)
 	case "pgdown":

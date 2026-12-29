@@ -36,6 +36,10 @@ type fakeBackend struct {
 	noFind     error
 
 	measurements [][]byte
+	configEvents map[string][]byte // the event of each type
+	files        map[string]string // by the id of the event
+	stored       string
+	noStore      bool                       // the repository takes no files
 	lists        map[list]map[string]string // JSON of the rows of the other lists
 }
 
@@ -79,7 +83,16 @@ func (b *fakeBackend) Doc(l list, id string) ([]byte, error) {
 	return nil, errGone
 }
 func (b *fakeBackend) Measurements(string) ([][]byte, error) { return b.measurements, nil }
-func (b *fakeBackend) Activity(string) (Activity, error)     { return b.activity, nil }
+func (b *fakeBackend) Configurations(string, []string) (map[string][]byte, error) {
+	return b.configEvents, nil
+}
+func (b *fakeBackend) File(event string) ([]byte, error) {
+	if text, ok := b.files[event]; ok {
+		return []byte(text), nil
+	}
+	return nil, errors.New("not found")
+}
+func (b *fakeBackend) Activity(string) (Activity, error) { return b.activity, nil }
 func (b *fakeBackend) Operations(ids []string) ([]Item, error) {
 	var items []Item
 	for _, id := range ids {
@@ -141,6 +154,14 @@ func (b *fakeBackend) Run(args []string, stdin string) (string, error) {
 	ids := strings.Split(flag("--id")+flag("--user")+flag("--tenant"), ",")
 	if ids[0] == "-" {
 		ids = strings.Fields(stdin)
+	}
+	if args[0] == "configuration" && args[1] == "create" {
+		if b.noStore {
+			return "", &commandError{messages: []string{"no space"}, err: errors.New("exit status 4")}
+		}
+		text, _ := os.ReadFile(flag("--file"))
+		b.stored = string(text)
+		return `{"id":"77","url":"https://x/new"}` + "\n", nil
 	}
 	if args[0] == "operations" {
 		out := ""

@@ -94,13 +94,21 @@ func (m *model) operationMenu() []menuItem {
 			}})
 			return nil
 		}),
-		item("Send a configuration", "c8y_DownloadConfigFile", func() tea.Cmd {
-			return m.pickRows("Choose the configuration", configurationList, nil, false, "", func(rows []Row) tea.Cmd {
-				doc := gjson.ParseBytes(rows[0].Doc)
-				label := "Send the configuration " + rows[0].Title
-				body := map[string]string{"url": doc.Get("url").String(), "type": doc.Get("configurationType").String(), "name": doc.Get("name").String()}
-				return m.sendTo(label, []field{{"description", marshal(label)}, {"c8y_DownloadConfigFile", marshal(body)}})
-			})
+		item("Send a configuration", sendConfig, func() tea.Cmd {
+			return m.sendConfiguration("")
+		}),
+		item("Get a configuration", getConfig, func() tea.Cmd {
+			var types []string
+			for _, row := range target.rows {
+				for _, name := range configTypes(row.Doc) {
+					if !slices.Contains(types, name) {
+						types = append(types, name)
+					}
+				}
+			}
+			m.ask(form{title: "Get a configuration from " + m.targetName(target), fields: []formField{{name: "type", label: "Type", needed: true, hint: "e.g. tedge.toml", known: types}},
+				done: func(f *form) tea.Cmd { return m.getConfiguration(f.value("type")) }})
+			return nil
 		}),
 		item("Apply a device profile", "c8y_DeviceProfile", func() tea.Cmd {
 			return m.pickRows("Choose the device profile", profilesList, nil, false, "", func(rows []Row) tea.Cmd {
@@ -200,6 +208,12 @@ func (m *model) sendTo(label string, body []field, preview ...string) tea.Cmd {
 	return nil
 }
 
+// sendNow sends an operation without a question
+func (m *model) sendNow(label string, body []field) tea.Cmd {
+	m.popup, m.notice = noPopup, ""
+	return m.apply(m.operationJob(label, body))
+}
+
 // sent is an operation which was created for a device
 type sent struct {
 	row  Row
@@ -289,7 +303,11 @@ func (m *model) shellKey(key, text string) tea.Cmd {
 			m.shellHistory = append(m.shellHistory, command)
 		}
 		m.popup = noPopup
-		return m.sendTo("$ "+command, []field{
+		send := m.sendNow
+		if m.opTarget.group || len(m.opTarget.rows) > 1 {
+			send = func(label string, body []field) tea.Cmd { return m.sendTo(label, body) }
+		}
+		return send("$ "+command, []field{
 			{"description", marshal("Shell command: " + command)},
 			{"c8y_Command", marshal(map[string]string{"text": command})},
 		})
@@ -313,7 +331,12 @@ func (m *model) operationsSent(j *job) tea.Cmd {
 			for line := range strings.Lines(j.outputs[i]) {
 				doc := []byte(strings.TrimSpace(line))
 				if device := gjson.GetBytes(doc, "deviceId").String(); device != "" {
-					created[device] = Item{ID: gjson.GetBytes(doc, "id").String(), Status: gjson.GetBytes(doc, "status").String(), Doc: doc}
+					item := Item{ID: gjson.GetBytes(doc, "id").String(), Title: operationTitle(doc), Status: gjson.GetBytes(doc, "status").String(),
+						Time: when(gjson.ParseBytes(doc), "creationTime"), Doc: doc}
+					if item.Time.IsZero() {
+						item.Time = m.now()
+					}
+					created[device] = item
 				}
 			}
 		}
@@ -349,7 +372,9 @@ func (m *model) operationsSent(j *job) tea.Cmd {
 		m.outdated(j.list, s.row.ID)
 	}
 	j.followUntil = m.now().Add(followTime)
-	if len(j.sent) > 0 && m.popup == noPopup {
+	// the page of a device shows the operations anyway, but not the whole output of a command
+	shell := strings.HasPrefix(j.commands[0].Label, "$ ")
+	if len(j.sent) > 0 && m.popup == noPopup && (shell || !m.showsOperations()) {
 		m.popup, m.result, m.scroll = resultPopup, j, 0
 	}
 	return tea.Batch(note, m.nextJob(), m.poll(j))
@@ -397,6 +422,10 @@ func (m *model) statusRead(msg statusMsg) tea.Cmd {
 				if j.sent[i].item.Status != item.Status {
 					m.outdated(j.list, j.sent[i].row.ID)
 				}
+				if item.Time.IsZero() {
+					item.Time = j.sent[i].item.Time
+				}
+				item.Title = cmp.Or(item.Title, operationTitle(item.Doc))
 				j.sent[i].item = item
 			}
 		}

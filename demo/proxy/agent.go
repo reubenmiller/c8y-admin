@@ -22,6 +22,7 @@ type agent struct {
 	client http.Client
 	// changing: the JSON of a device is read and written as a whole
 	changing sync.Mutex
+	files    map[string]string // the configurations which were sent to the devices
 }
 
 type software struct {
@@ -42,7 +43,8 @@ type operation struct {
 	Restart  json.RawMessage `json:"c8y_Restart"`
 	Software []software      `json:"c8y_SoftwareUpdate"`
 	Firmware *software       `json:"c8y_Firmware"`
-	Config   json.RawMessage `json:"c8y_DownloadConfigFile"`
+	Config   *config         `json:"c8y_DownloadConfigFile"`
+	Upload   *config         `json:"c8y_UploadConfigFile"`
 	Profile  *struct {
 		Firmware *software  `json:"firmware"`
 		Software []software `json:"software"`
@@ -151,8 +153,17 @@ func (a *agent) execute(op operation, name string) {
 		}
 	case op.Restart != nil:
 		time.Sleep(4 * time.Second)
-	case op.Config != nil:
+	case op.Config != nil, op.Upload != nil:
 		time.Sleep(time.Second)
+		var err error
+		if op.Upload != nil {
+			err = a.upload(op, name)
+		} else {
+			err = a.installConfig(op)
+		}
+		if err != nil {
+			body["status"], body["failureReason"] = "FAILED", err.Error()
+		}
 	case op.Software != nil, op.Firmware != nil, op.Profile != nil:
 		time.Sleep(2 * time.Second)
 		if op.Profile != nil {

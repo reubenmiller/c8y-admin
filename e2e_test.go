@@ -504,7 +504,7 @@ func TestE2EDevices(t *testing.T) {
 	term.wait("Devices 1 ", "─ Pump 001")
 	term.send("\r")
 	term.wait("Overview", "Alarms", "SN-48000", "Berlin")
-	term.send("8")
+	term.send("9")
 	term.wait("▾ c8y_Firmware: {2}", "/ filter")
 	term.snap("22-json")
 	term.send("/software -url -.type\r")
@@ -519,7 +519,7 @@ func TestE2EDevices(t *testing.T) {
 	term.send("\x1b")
 	term.wait("─ Devices")
 	term.esc()
-	term.send("/pump 011\r\r8")
+	term.send("/pump 011\r\r9")
 	term.wait("─ Pump 011 ─", "/ software -url -.type", "▾ 0: {3 of 4}")
 	term.waitGone("c8y_Firmware")
 	if got := c8y(t, "inventory", "get", "--id", deviceID(t, "Pump 011"), "--select", "c8y_SoftwareList.0.name", "-o", "json"); !strings.Contains(got, `"alsa-utils"`) || strings.Contains(got, "bash") {
@@ -558,20 +558,18 @@ func TestE2EShellCommand(t *testing.T) {
 	term.esc()
 	term.waitGone("selected")
 	term.send("/pump 041\r\r") // the second enter comes before the result
-	term.wait("Overview", "Last operations", "$ ps", "$ uname -a")
+	term.wait("Overview", "O hide", "$ ps", "$ uname -a")
 	term.snap("25-page")
 	term.send("orest\r")
 	term.wait(`Send "Restart" to Pump 041?`)
 	term.snap("26-restart")
-	term.send("y")
-	term.wait("Waiting for the result")
-	term.esc()
+	term.send("y") // the page shows it, without a dialog
 	term.send("3")
 	term.wait("Restart device", "executing")
 	t.Logf("restart: %v", term.wait("✓ Restart: successful on 1 device"))
 	term.snap("27-operations")
 	term.send("s")
-	term.send("nope\ry")
+	term.send("nope\r") // one device: no question
 	term.wait("✕ Pump 041  failed", "nope: not found")
 	term.send("q")
 	term.send("q")
@@ -624,7 +622,7 @@ sed 's/"interval": 30/"interval": 12345678901234567/; s/"Gateway 124"/"Gateway '
 		t.Error(doc)
 	}
 	// with a filter, the editor only gets what is shown, and the rest of the fragment stays
-	term.send("\r8/interval\r")
+	term.send("\r9/interval\r")
 	term.wait("/ interval", "▾ demo_Settings: {1 of 4}", "interval: 30")
 	term.send("e")
 	term.wait("EDITOR IS OPEN")
@@ -938,6 +936,54 @@ func TestE2ENewUser(t *testing.T) {
 	term.waitExit()
 }
 
+func TestE2EConfiguration(t *testing.T) {
+	parallel(t)
+	script := t.TempDir() + "/edit.sh"
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsed 's/1883/8884/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	term := openAdmin(t, "EDITOR="+script, "admin")
+	term.wait("Chiller 005")
+	term.send("/valve 102\r\r")
+	term.wait("─ Valve 102 ─", "Configuration")
+	term.send("7")
+	term.wait("mosquitto.conf", "tedge.toml", "not yet", "O hide")
+	term.send("\x1b[Bg") // the second one, without a question
+	term.wait("Get the configuration tedge.toml", "successful", "tedge.toml, ")
+	term.snap("70-configuration")
+	term.send("\r")
+	term.wait("port = 1883", "Valve 102")
+	term.snap("71-file")
+	term.send("e")
+	term.wait("Send the changed tedge.toml to Valve 102?", "− port = 1883", "+ port = 8884")
+	term.snap("72-send")
+	term.send("y")
+	term.wait("Send the configuration tedge.toml", "tedge.toml (Valve 102, ")
+	doc := deviceDoc(t, deviceID(t, "Valve 102"))
+	if !strings.Contains(doc, "c8y_Configuration_tedge.toml") {
+		t.Error(doc)
+	}
+	term.send("g")
+	time.Sleep(2 * time.Second) // until the device has sent it again
+	term.send("\r")
+	term.wait("port = 8884")
+	term.esc()
+	term.send("p")
+	term.wait("Choose the configuration of the type tedge.toml", "Line 1", "Test bench")
+	term.esc()
+	term.send("4")
+	term.wait("tedge.toml was uploaded", "Type", "Data")
+	term.snap("73-events")
+	term.send("q")
+	term.waitExit()
+	files, _ := filepath.Glob(filepath.Join(os.TempDir(), "c8y-admin-*", "*", "tedge.toml"))
+	for _, file := range files {
+		if text, _ := os.ReadFile(file); strings.Contains(string(text), "Valve 102") {
+			t.Errorf("a temporary file is left: %s", file)
+		}
+	}
+}
+
 // All sections of the page of a device
 func TestE2EDeviceSections(t *testing.T) {
 	parallel(t)
@@ -954,9 +1000,17 @@ func TestE2EDeviceSections(t *testing.T) {
 	term.wait("c8y_Temperature.T", "demo_Pressure.inlet", " C", " bar")
 	term.snap("61-measurements")
 	term.send("6")
-	term.wait("alsa-utils", "busybox")
+	term.wait("alsa-utils", "busybox", "all 48", "apt 44", "container 4")
 	term.snap("62-software")
-	term.send("7")
+	term.send("f")
+	term.wait("curl")
+	term.send("f")
+	term.waitGone("alsa-utils")
+	term.send("/dns\r")
+	term.wait("all 1", "container 0")
+	term.esc()
+	term.wait("alsa-utils")
+	term.send("8")
 	term.wait("tedge-agent", "mosquitto")
 	term.snap("63-services")
 	term.send("L")

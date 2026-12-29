@@ -40,6 +40,7 @@ const (
 	shellPopup
 	resultPopup // the results of operations
 	itemPopup   // the JSON of an alarm or operation
+	filePopup   // a configuration which the device sent
 )
 
 // Session is shown at the top, and decides which changes are possible
@@ -110,10 +111,15 @@ type model struct {
 	// treeStates has the filter and the folds of each kind of JSON
 	treeStates map[string]*treeState
 	builtIn    bool // show the built-in fields in the JSON
-	itemTree   tree
-	copyText   func(string) tea.Cmd
-	resting    bool
-	early      [][2]string // keys which were pressed before the result of a search was there
+	// hideOperations: the page of a device has no panel with the operations
+	hideOperations bool
+	refresh        int // only the last request to read the page again counts
+	file           file
+	tempDir        string // has the files which are uploaded
+	itemTree       tree
+	copyText       func(string) tea.Cmd
+	resting        bool
+	early          [][2]string // keys which were pressed before the result of a search was there
 
 	draft     *draft
 	preparing string // shown while something is read before a dialog
@@ -218,7 +224,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case restMsg:
 		cmd = m.rested(msg)
 	case refreshMsg:
-		m.outdated(msg.key.list, msg.key.id)
+		m.readAgain(msg)
+	case fileMsg:
+		cmd = m.fileRead(msg)
 	case detailMsg:
 		cmd = m.detailRead(msg)
 	case draftMsg:
@@ -387,6 +395,8 @@ func (m *model) key(key, text string) tea.Cmd {
 		return m.shellKey(key, text)
 	case resultPopup:
 		return m.resultKey(key)
+	case filePopup:
+		return m.fileKey(key)
 	case itemPopup:
 		m.notice = ""
 		if cmd, ok := m.treeKey(m.openTree(), key, text); ok {
@@ -467,6 +477,8 @@ func (m *model) paste(text string) tea.Cmd {
 			m.treeKey(v, "", text)
 		}
 	case m.popup != noPopup:
+	case m.focus == onPage && m.open.typing:
+		m.open.setFilter(m.open.search+text, m.open.kind)
 	case m.focus == onPanel:
 		m.groups = groupList{filter: m.groups.filter + text}
 	case m.focus == onSearch:
@@ -658,6 +670,7 @@ func (m *model) back() tea.Cmd {
 	m.list, m.open = last.list, last.open
 	if m.open != nil {
 		m.focus = onPage
+		m.outdated(m.open.key.list, m.open.key.id)
 	}
 	if p = m.page(); p.loaded {
 		if p.old {
@@ -1085,19 +1098,19 @@ func (m *model) click(x, y int) tea.Cmd {
 }
 
 func (m *model) wheel(button tea.MouseButton) {
-	key, by := "down", 3
+	key, by, one := "down", 3, 1
 	if button == tea.MouseWheelUp {
-		key, by = "up", -3
+		key, by, one = "up", -3, -1
 	} else if button != tea.MouseWheelDown {
 		return
 	}
 	switch {
 	case m.popup == pickPopup:
-		m.pick.key(key, "", len(m.pick.match(m.page().groups)))
+		m.pick.roll(one, len(m.pick.match(m.page().groups)))
 	case m.popup == menuPopup:
-		m.menuKey(key, "")
+		m.menu.roll(one, len(m.menu.shown()))
 	case m.popup == rowsPopup:
-		m.pickerKey(key, "")
+		m.picker.move(one)
 	case m.popup == formPopup:
 	case m.popup == itemPopup:
 		m.openTree().move(by)
@@ -1106,7 +1119,7 @@ func (m *model) wheel(button tea.MouseButton) {
 	case m.focus == onPage:
 		m.scrollPage(by)
 	case m.focus == onPanel:
-		m.groups.key(key, "", len(m.panelGroups()))
+		m.groups.roll(one, len(m.panelGroups()))
 	default:
 		m.page().move(by)
 	}

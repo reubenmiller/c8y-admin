@@ -44,7 +44,7 @@ func main() {
 	self := "http://" + listener.Addr().String()
 	fmt.Printf("PROXY=%s\n", self)
 
-	devices := &agent{target: target.String(), names: map[string]string{}, client: http.Client{Timeout: 10 * time.Second}}
+	devices := &agent{target: target.String(), names: map[string]string{}, files: map[string]string{}, client: http.Client{Timeout: 10 * time.Second}}
 	go devices.run()
 	subs := &subscriptions{target: target.String(), self: self, apps: map[string][]app{}}
 	proxy := httputil.NewSingleHostReverseProxy(target)
@@ -58,6 +58,7 @@ func main() {
 	names := &named{devices: devices, next: proxy, names: map[string]string{}}
 	mux.Handle("GET /alarm/", names)
 	mux.Handle("GET /event/", names)
+	mux.Handle("GET /event/events/{id}/binaries", proxy) // a file
 	mux.HandleFunc("PUT /alarm/alarms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		proxy.ServeHTTP(w, r)
 		var alarm struct{ Source struct{ ID string } }

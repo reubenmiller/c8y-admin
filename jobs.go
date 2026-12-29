@@ -32,7 +32,8 @@ type job struct {
 	open     []Command // what is not done
 	problems []string  // other reasons why the job failed
 	stop     bool
-	undoes   *job // the job which this one takes back
+	undoes   *job               // the job which this one takes back
+	then     func(*job) tea.Cmd // goes on when everything was done
 	undone   bool
 	retried  bool
 
@@ -408,6 +409,9 @@ func (m *model) checkJob() tea.Cmd {
 		}
 		cmd = m.notify(noticeGood, text)
 	}
+	if j.then != nil && j.state == jobDone && !m.session.Dry {
+		cmd = tea.Batch(cmd, j.then(j))
+	}
 	return tea.Batch(cmd, m.nextJob())
 }
 
@@ -507,7 +511,7 @@ func (m *model) retry() tea.Cmd {
 				return m.notify(noticeInfo, "These are still being changed")
 			}
 		}
-		m.confirm(&job{list: j.list, commands: j.open, undoes: j.undoes, conflicts: j.conflicts})
+		m.confirm(&job{list: j.list, commands: j.open, undoes: j.undoes, conflicts: j.conflicts, then: j.then})
 		m.retries = j
 		return nil
 	}

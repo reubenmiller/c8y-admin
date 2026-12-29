@@ -46,6 +46,7 @@ type Command struct {
 	New   bool             // creates the rows. Their id is what the user typed
 	Facts [][2]string      // names and values which are shown in the dialog
 	Warn  string           // is shown in the dialog
+	Note  string           // the same, but nothing to worry about
 	Back  []Command        // takes it back. Empty if that is not possible
 	// Want is true if the JSON of a row is as it should be. It is only used after an error, as
 	// c8y does not say which of the rows failed

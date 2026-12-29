@@ -99,7 +99,7 @@ func serviceJob(command string, rows []Row) *job {
 func (m *model) servicesOld() tea.Cmd {
 	for _, d := range m.details {
 		if part := d.parts[servicesSection]; part != nil {
-			part.loaded = false
+			part.old = true
 		}
 	}
 	p := m.pages[servicesList]

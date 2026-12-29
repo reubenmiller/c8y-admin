@@ -36,7 +36,7 @@ This needs Go and no tenant. It builds c8y and the fake server of this checkout,
 - `--mode prod` starts it read-only. `--mode qual` does not allow deleting anything, or removing users from groups.
 - `--list alarms` opens another list first.
 - `--users 2000` and `--devices 1000` create more.
-- The devices are simulated. They install software and firmware in their JSON, and answer `echo`, `hostname`, `uname`, `uptime`, `date`, `df`, `free`, `ls` and `ps` with fixed texts, and nothing runs on your computer. Devices which are not available never answer.
+- The devices are simulated. They install software and firmware in their JSON, and answer `echo`, `hostname`, `uname`, `uptime`, `date`, `df`, `free`, `ls` and `ps` with fixed texts, send and take configurations, and nothing runs on your computer. Devices which are not available never answer.
 
 ## Use it with your own session
 
@@ -90,7 +90,24 @@ Without a selection, the row at the cursor is used. The most important keys of a
 | Users | `g` groups, `e` enable, `d` disable |
 | Tenants | `g` applications |
 
-On the page of a device, `tab` or `1` to `8` go to another part, enter shows a whole entry, and `L` opens the part as a list where you can select.
+On the page of a device, `tab` or `1` to `9` go to another part, enter shows a whole entry, and `L` opens the part as a list where you can select.
+
+- The operations of a device are always at the bottom of its page, and new ones appear by themselves. `O` hides them. A terminal with less than 20 lines has no space for them.
+- In the software, `/` filters by name, version and type. `f` goes to the next type, and `F` to the one before. You can also click on a type. Escape removes the filter.
+
+### Configuration of a device
+
+The part "Configuration" lists the types of `c8y_SupportedConfigurations`, which one is installed, and when the file was last read from the device.
+
+| Key | |
+|---|---|
+| `g` | get the file from the device. It is stored in an event |
+| enter | show the file |
+| `e` | edit the file which was read last, and send it back |
+| `p` | send a configuration of the repository with the same type |
+| `i` | send a file of this computer |
+
+`e` and `i` store the file in the repository first, as the device downloads it from there. It stays there until you delete it. The dialog warns if another file was installed after the last `g`. It does not notice changes which were made on the device itself, so use `g` first if you are not sure.
 
 ### Many rows at once
 
@@ -139,7 +156,9 @@ After you save and close it, a dialog shows what is different. Only the changed 
 
 ### Operations
 
-The result opens when the operations are sent, and is updated for up to 10 minutes. You can close it and go on: a message appears at the end, and `c` shows the output again. An operation can't be undone.
+A shell command for one device is sent when you press enter. Other operations, and commands for several devices, ask first. Getting a configuration only asks if there is a warning.
+
+The result opens when the operations are sent, and is updated for up to 10 minutes. On the page of a device it only opens for shell commands, as the operations are at the bottom. You can close it and go on: a message appears at the end, and `c` shows the output again. An operation can't be undone.
 
 The dialog warns if a device is not available, or does not list the operation as supported.
 
@@ -175,7 +194,7 @@ The colors follow a dark or light terminal. With less than 96 columns, the panel
 - Long lists are read 100 at a time. The search of alarms, events, operations and the audit log only looks at the newest 2000, as the server can't search their text. Their filter looks at all.
 - A device group shows its own devices, not the ones of its subgroups.
 - The page of a device shows the alarms and operations of the last 30 days, at most 50. The measurements are the newest 500, and there is no chart to zoom.
-- Not here, though the web UI has it: dashboards, smart rules, the map, child devices as a tree, remote access, log files, starting and stopping services, inventory roles and single sign-on. c8y has commands for some of them.
+- Not here, though the web UI has it: dashboards, smart rules, the map, child devices as a tree, remote access, log files, configurations without a type (`c8y_Configuration` with a text), inventory roles and single sign-on. c8y has commands for some of them.
 - The fake server can't search in several fields at once, and accepts invalid queries. The proxy of the demo does the search and rejects invalid queries, following the API documentation.
 - The fake server does not store which tenant has which application, does not count alarms, and does not run bulk operations. The proxy of the demo does it, so these parts were tested against our own idea of the API, not against the one of Cumulocity.
 - It was not tried with a tenant, on Windows, or with more than a few hundred users and devices.

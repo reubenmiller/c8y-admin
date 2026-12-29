@@ -54,6 +54,11 @@ func run(cmd *cobra.Command, args []string) error {
 		Workers: workers,
 	})
 	m.list, m.last[first.area()] = first, first
+	defer func() {
+		if m.tempDir != "" {
+			_ = os.RemoveAll(m.tempDir)
+		}
+	}()
 	final, err := tea.NewProgram(m).Run()
 	if err != nil {
 		return err

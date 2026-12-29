@@ -462,10 +462,15 @@ func (g *groupList) match(groups []Group) []Group {
 // key moves the cursor or changes the filter. It returns false if the key is not for the list
 func (g *groupList) key(key, text string, count int) bool {
 	switch key {
-	case "up":
-		g.cursor = max(0, g.cursor-1)
-	case "down":
-		g.cursor = max(0, min(count-1, g.cursor+1))
+	case "up", "down":
+		// the last entry is one step before the first one
+		if count > 0 {
+			by := 1
+			if key == "up" {
+				by = count - 1
+			}
+			g.cursor = (g.cursor + by) % count
+		}
 	case "pgup", "home":
 		g.cursor = 0
 	case "pgdown", "end":
@@ -479,6 +484,9 @@ func (g *groupList) key(key, text string, count int) bool {
 	}
 	return true
 }
+
+// roll moves the cursor with the wheel of the mouse, which stops at the ends
+func (g *groupList) roll(by, count int) { g.cursor = max(0, min(count-1, g.cursor+by)) }
 
 // editText changes a text field. It returns false if the key does not edit
 func editText(value, key, text string) (string, bool) {

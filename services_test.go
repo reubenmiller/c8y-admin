@@ -94,7 +94,7 @@ func TestServiceOnThePageOfTheDevice(t *testing.T) {
 	press(m, "enter")
 	m.goTo(servicesSection) // not loaded yet
 	lacksText(t, m, "s shell")
-	press(m, "s 6 7")
+	press(m, "s 6 8")
 	lacksText(t, m, "Shell command on")
 	wantText(t, m, "agent", "s start, stop or restart")
 	press(m, "down s")

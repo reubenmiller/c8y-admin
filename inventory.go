@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/core"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/devicegroups"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/devices"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/events/eventbinaries"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/operations"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/pagination"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/tenants"
@@ -305,6 +307,49 @@ func (b *tenantBackend) Measurements(device string) ([][]byte, error) {
 		}
 	}
 	return nil, nil
+}
+
+func (b *tenantBackend) Configurations(device string, types []string) (map[string][]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+	defer cancel()
+	found := make([][]byte, len(types))
+	var tasks errgroup.Group
+	tasks.SetLimit(maxReads)
+	for i, name := range types {
+		tasks.Go(func() error {
+			// the newest is the first one. It has no file if the upload failed
+			body, err := b.get(ctx, "/event/events", url.Values{"source": {device}, "type": {name}, "pageSize": {"5"}})
+			for _, event := range gjson.GetBytes(body, "events").Array() {
+				if found[i] == nil && event.Get("c8y_IsBinary").Exists() {
+					found[i] = []byte(event.Raw)
+				}
+			}
+			return err
+		})
+	}
+	err := tasks.Wait()
+	events := map[string][]byte{}
+	for i, name := range types {
+		if found[i] != nil {
+			events[name] = found[i]
+		}
+	}
+	return events, err
+}
+
+func (b *tenantBackend) File(event string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+	defer cancel()
+	result := b.client.Events.Binaries.Download(ctx, event, eventbinaries.DownloadOptions{})
+	if result.Err != nil {
+		return nil, checkRead(result.Err)
+	}
+	defer func() { _ = result.Data.Close() }()
+	data, err := io.ReadAll(io.LimitReader(result.Data.Reader(), fileLimit+1))
+	if err == nil && len(data) > fileLimit {
+		err = fmt.Errorf("it is larger than %s", fileSize(fileLimit))
+	}
+	return data, err
 }
 
 func (b *tenantBackend) Activity(device string) (Activity, error) {

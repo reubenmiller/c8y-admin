@@ -156,7 +156,7 @@ func TestKeysWaitForTheSearch(t *testing.T) {
 	_ = send(m, "/")
 	_ = send(m, "v")
 	search = send(m, "enter")
-	for _, key := range []string{"enter", "8", "/", "q", "1"} {
+	for _, key := range []string{"enter", "9", "/", "q", "1"} {
 		_ = send(m, key)
 	}
 	drain(m, search)
@@ -192,7 +192,7 @@ func TestDevicePage(t *testing.T) {
 	wantText(t, m, `text: "Too hot"`)
 	press(m, "esc tab enter")
 	wantText(t, m, "Output", "    one", "    two")
-	press(m, "esc 8 end")
+	press(m, "esc 9 end")
 	wantText(t, m, `big: 12345678901234567`)
 	press(m, "esc")
 	wantText(t, m, "╭─ Devices")
@@ -314,18 +314,19 @@ func TestShellCommand(t *testing.T) {
 	b, m := startDevices(t, "dev")
 	b.operations["op101"] = `{"status":"SUCCESSFUL","c8y_Command":{"text":"ls","result":"one\ntwo\n"}}`
 	b.operations["op102"] = `{"status":"FAILED","failureReason":"code=127"}`
-	press(m, "s l s space - l enter")
-	wantText(t, m, "Run this shell command on Pump 1?", "$ ls -l")
-	press(m, "enter")
-	wantRan(t, b)
-	press(m, "s up enter y")
+	press(m, "s l s space - l")
+	wantText(t, m, "enter send")
+	press(m, "enter") // one device: no question
 	wantRan(t, b, `operations create --device 101 --data {"description":"Shell command: ls -l","c8y_Command":{"text":"ls -l"}} --output json --compact --force`)
 	lacksText(t, m, "u undo")
 	wantText(t, m, "╭─ $ ls -l", "✓ Pump 1  successful", "one", "two")
 	b.ran = nil
 	press(m, "esc space space s")
-	wantText(t, m, "Shell command on 2 devices", "1 of 2 devices are not available now")
-	press(m, "i d enter y")
+	wantText(t, m, "Shell command on 2 devices", "1 of 2 devices are not available now", "enter review")
+	press(m, "i d enter")
+	wantText(t, m, "Run this shell command on 2 devices?", "$ id")
+	wantRan(t, b)
+	press(m, "y")
 	wantRan(t, b, `operations create --device - --data {"description":"Shell command: id","c8y_Command":{"text":"id"}} --output json --compact --force < 101 102`)
 	wantText(t, m, "✕ Pump 2  failed", "code=127")
 	press(m, "esc c")
@@ -369,8 +370,8 @@ func TestSlowOperationIsFollowedInTheBackground(t *testing.T) {
 	b.operations["op101"] = `{"status":"PENDING"}`
 	now := m.now()
 	m.now = func() time.Time { return now }
-	press(m, "s l s enter")
-	_, poll := m.Update(send(m, "y")())
+	press(m, "s l s")
+	_, poll := m.Update(send(m, "enter")())
 	wantText(t, m, "Pump 1  pending", "Waiting for the result")
 	_ = send(m, "esc") // the work goes on
 	b.operations["op101"] = `{"status":"SUCCESSFUL","c8y_Command":{"result":"done"}}`
@@ -378,8 +379,8 @@ func TestSlowOperationIsFollowedInTheBackground(t *testing.T) {
 	wantText(t, m, "✓ $ ls: successful on 1 device")
 	// a device which never answers is not asked for ever
 	b.operations["op101"] = `{"status":"PENDING"}`
-	press(m, "s l s enter")
-	_, poll = m.Update(send(m, "y")())
+	press(m, "s l s")
+	_, poll = m.Update(send(m, "enter")())
 	now = now.Add(followTime + time.Second)
 	drain(m, poll)
 	wantText(t, m, "The status is no longer read")
@@ -392,7 +393,7 @@ func TestReadOnlyDevices(t *testing.T) {
 		wantText(t, m, "Read-only session (mode prod)")
 		press(m, "esc")
 	}
-	press(m, "enter 8")
+	press(m, "enter 9")
 	wantText(t, m, `name: "Pump 1"`)
 	wantRan(t, b)
 }

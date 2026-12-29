@@ -42,7 +42,7 @@ func (m *model) View() tea.View {
 	lines := m.tabLines()
 	switch {
 	case m.focus == onPage:
-		lines = append(lines, m.pageFrame()...)
+		lines = append(append(lines, m.pageFrame()...), m.operationsPanel()...)
 	case m.split():
 		listWidth := m.width - m.panelWidth()
 		list := m.listFrame(listWidth)
@@ -961,7 +961,17 @@ func (m *model) keyLine(y int) string {
 			}
 		}
 	case m.popup == shellPopup:
-		keys, last = []string{"enter", "review", "↑↓", "earlier commands", "esc", "close"}, nil
+		keys, last = []string{"enter", "send", "↑↓", "earlier commands", "esc", "close"}, nil
+		if m.opTarget.group || len(m.opTarget.rows) > 1 {
+			keys[1] = "review"
+		}
+	case m.popup == filePopup:
+		keys, last = []string{"↑↓", "scroll", "y", "copy", "esc", "close"}, nil
+		if m.session.canUpdate() {
+			keys = append([]string{"e", "edit and send"}, keys...)
+		}
+	case m.focus == onPage && m.open.typing:
+		keys, last = []string{"type", "name, version or type", "enter", "keep", "esc", "clear", "↑↓", "move"}, nil
 	case m.popup == resultPopup:
 		keys, last = []string{"s", "next command", "↑↓", "scroll", "c", "show commands", "esc", "close"}, nil
 		if m.showCommands {
@@ -972,6 +982,18 @@ func (m *model) keyLine(y int) string {
 		}
 	case m.focus == onPage:
 		keys = []string{"tab", "next section", "↑↓", "move"}
+		if m.open.section == softwareSection {
+			keys = append(keys, "/", "filter")
+		}
+		if m.open.section == configurationSection && len(m.pageItems()) > 0 {
+			keys = append(keys, "enter", "show")
+			if m.session.canUpdate() {
+				keys = append(keys, "g", "get", "e", "edit", "p", "send another")
+			}
+			keys = append(keys, "x", "actions")
+			last = []string{"esc", "back", "?", "help"}
+			break
+		}
 		if m.open.section != overviewSection {
 			keys = append(keys, "enter", "details")
 		}

@@ -84,6 +84,10 @@ type Backend interface {
 	Operations(ids []string) ([]Item, error)
 	// Measurements returns the last measurements of a device, the newest first
 	Measurements(device string) ([][]byte, error)
+	// Configurations returns the newest event with a file for each type of configuration
+	Configurations(device string, types []string) (map[string][]byte, error)
+	// File returns the file of an event
+	File(event string) ([]byte, error)
 	// Run runs one c8y command with stdin, and returns its output. The error has the messages
 	// of c8y. There can be an output and an error, if a part of the command failed
 	Run(args []string, stdin string) (string, error)
